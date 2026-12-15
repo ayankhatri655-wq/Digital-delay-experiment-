@@ -1,26 +1,26 @@
+kotlin
 package com.digitaldelay.max
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.*
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Process
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,25 +28,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.concurrent.thread
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.*
 
 data class DelayPreset(
     val id: Int,
     val category: String,
+    val modeName: String,
     val name: String,
-    val modeIdx: Int,
     val level: Float,
     val feedback: Float,
     val time: Float,
@@ -58,43 +66,85 @@ data class ChassisTheme(
     val chassisBg: Color,
     val chassisBorder: Color,
     val deckBg: Color,
-    val accent: Color,
-    val knobColor: Color
+    val textMain: Color,
+    val accentBlue: Color,
+    val knobTop: Color,
+    val knobEdge: Color
 )
 
 val CHASSIS_THEMES = listOf(
-    ChassisTheme("Classic Cream", Color(0xFFF3EFE2), Color(0xFFD6CEBA), Color(0xFF141417), Color(0xFF2554C7), Color(0xFF7488CC)),
-    ChassisTheme("Emerald Gold", Color(0xFF136F4A), Color(0xFF0D4F34), Color(0xFF111614), Color(0xFFD97706), Color(0xFFFBBF24)),
-    ChassisTheme("Midnight Black", Color(0xFF181A20), Color(0xFF2E323D), Color(0xFF0D0E12), Color(0xFF0284C7), Color(0xFF38BDF8)),
-    ChassisTheme("Ivory Silver", Color(0xFFF4F5F7), Color(0xFFCBD5E1), Color(0xFF18181B), Color(0xFF334155), Color(0xFFCBD5E1))
+    ChassisTheme("Classic Cream", Color(0xFFF3EFE2), Color(0xFFD6CEBA), Color(0xFF141417), Color(0xFF1E293B), Color(0xFF2554C7), Color(0xFF7488CC), Color(0xFF465899)),
+    ChassisTheme("Emerald Gold", Color(0xFF136F4A), Color(0xFF0D4F34), Color(0xFF111614), Color(0xFFECFDF5), Color(0xFFD97706), Color(0xFFFBBF24), Color(0xFFB45309)),
+    ChassisTheme("Midnight Black", Color(0xFF181A20), Color(0xFF2E323D), Color(0xFF0D0E12), Color(0xFFF8FAFC), Color(0xFF0284C7), Color(0xFF38BDF8), Color(0xFF0369A1)),
+    ChassisTheme("Ivory Silver", Color(0xFFF4F5F7), Color(0xFFCBD5E1), Color(0xFF18181B), Color(0xFF0F172A), Color(0xFF334155), Color(0xFFCBD5E1), Color(0xFF64748B))
 )
 
+data class DelayModeSpec(val name: String, val maxMs: Float, val angleDeg: Float)
+
 val DELAY_MODES = listOf(
-    "50ms" to 50f,
-    "200ms" to 200f,
-    "800ms" to 800f,
-    "3200ms" to 3200f,
-    "MOD" to 800f,
-    "ANALOG" to 650f
+    DelayModeSpec("50ms", 50f, -135f),
+    DelayModeSpec("200ms", 200f, -85f),
+    DelayModeSpec("800ms", 800f, -35f),
+    DelayModeSpec("3200ms", 3200f, 25f),
+    DelayModeSpec("MOD", 800f, 80f),
+    DelayModeSpec("ANALOG", 650f, 135f)
 )
 
 val PRO_PRESETS = listOf(
-    DelayPreset(1, "Naat", "Mehfil-e-Milad Hall", 2, 0.55f, 0.50f, 0.42f, true),
-    DelayPreset(2, "Naat", "Madinah Munawarah Dome", 2, 0.65f, 0.62f, 0.60f, true),
-    DelayPreset(3, "Naat", "Soft Hamd & Durood", 2, 0.48f, 0.42f, 0.38f, false),
-    DelayPreset(4, "Naat", "Warm Naat Khawan", 5, 0.52f, 0.48f, 0.44f, false),
-    DelayPreset(5, "Naat", "Grand Masjid Echo", 2, 0.68f, 0.65f, 0.65f, true),
-    DelayPreset(6, "Naat", "Crisp Studio Mic", 1, 0.42f, 0.34f, 0.55f, false),
-    DelayPreset(7, "Qasida", "Qasida Burda Grand", 2, 0.60f, 0.56f, 0.50f, true),
-    DelayPreset(8, "Qasida", "Rhythmic Sufi Qawwali", 5, 0.54f, 0.46f, 0.36f, true),
-    DelayPreset(9, "Studio FX", "Studio Vocal Doubler", 0, 0.45f, 0.18f, 0.60f, false),
-    DelayPreset(10, "Studio FX", "Warm Analog BBD", 5, 0.50f, 0.55f, 0.42f, true),
-    DelayPreset(11, "Studio FX", "Reggae Dub Master", 2, 0.70f, 0.82f, 0.52f, true),
-    DelayPreset(12, "Studio FX", "Dreamy Mod Chorus", 4, 0.60f, 0.50f, 0.50f, true)
+    DelayPreset(1, "Naat", "800ms", "Mehfil-e-Milad Hall", 5.5f, 5.0f, 4.2f, true),
+    DelayPreset(2, "Naat", "800ms", "Madinah Munawarah Dome", 6.5f, 6.2f, 6.0f, true),
+    DelayPreset(3, "Naat", "800ms", "Soft Hamd & Durood", 4.8f, 4.2f, 3.8f, false),
+    DelayPreset(4, "Naat", "ANALOG", "Warm Naat Khawan", 5.2f, 4.8f, 4.4f, false),
+    DelayPreset(5, "Naat", "800ms", "Grand Masjid Echo", 6.8f, 6.5f, 6.5f, true),
+    DelayPreset(6, "Naat", "200ms", "Crisp Studio Mic", 4.2f, 3.4f, 5.5f, false),
+    DelayPreset(7, "Naat", "3200ms", "Deep Munajat Tail", 7.0f, 7.2f, 3.2f, true),
+    DelayPreset(8, "Naat", "ANALOG", "Classic Tape Recitation", 5.6f, 5.2f, 4.6f, false),
+    DelayPreset(9, "Naat", "800ms", "Haramain Courtyard", 6.2f, 5.8f, 5.4f, true),
+    DelayPreset(10, "Naat", "200ms", "Clear Tajweed Vocal", 3.8f, 2.8f, 4.8f, false),
+    DelayPreset(11, "Naat", "MOD", "Ethereal Salam Chorus", 5.8f, 5.5f, 4.9f, true),
+    DelayPreset(12, "Qasida", "800ms", "Qasida Burda Grand", 6.0f, 5.6f, 5.0f, true),
+    DelayPreset(13, "Qasida", "ANALOG", "Rhythmic Sufi Qawwali", 5.4f, 4.6f, 3.6f, true),
+    DelayPreset(14, "Qasida", "200ms", "Solo Vocal Chants", 4.5f, 3.8f, 6.2f, false),
+    DelayPreset(15, "Studio FX", "50ms", "Studio Vocal Doubler", 4.5f, 1.8f, 6.0f, false),
+    DelayPreset(16, "Studio FX", "200ms", "Crisp Slapback Echo", 5.0f, 2.2f, 5.2f, false),
+    DelayPreset(17, "Studio FX", "800ms", "Stereo Ping-Pong Lead", 5.5f, 5.0f, 4.5f, true),
+    DelayPreset(18, "Studio FX", "3200ms", "Infinite Ambient Pad", 7.2f, 8.0f, 4.5f, true),
+    DelayPreset(19, "Studio FX", "ANALOG", "Warm Analog BBD", 5.0f, 5.5f, 4.2f, true),
+    DelayPreset(20, "Studio FX", "800ms", "Reggae Dub Master", 7.0f, 8.5f, 5.2f, true),
+    DelayPreset(21, "Studio FX", "200ms", "Country Chicken Pick", 6.5f, 2.0f, 6.5f, true),
+    DelayPreset(22, "Studio FX", "MOD", "Dreamy Mod Chorus", 6.0f, 5.0f, 5.0f, true)
 )
 
+class BiquadFilter {
+    private var b0 = 1f; private var b1 = 0f; private var b2 = 0f
+    private var a1 = 0f; private var a2 = 0f
+    private var x1 = 0f; private var x2 = 0f
+    private var y1 = 0f; private var y2 = 0f
+
+    fun configurePeaking(sampleRate: Float, freq: Float, q: Float, gainDb: Float) {
+        val a = 10.0.pow(gainDb / 40.0).toFloat()
+        val w0 = (2.0 * Math.PI * freq / sampleRate).toFloat()
+        val alpha = sin(w0) / (2f * q)
+        val cosW0 = cos(w0)
+        val a0 = 1f + alpha / a
+        b0 = (1f + alpha * a) / a0
+        b1 = (-2f * cosW0) / a0
+        b2 = (1f - alpha * a) / a0
+        a1 = (-2f * cosW0) / a0
+        a2 = (1f - alpha / a) / a0
+    }
+
+    fun process(x: Float): Float {
+        val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1; x1 = x
+        y2 = y1; y1 = y
+        return y
+    }
+}
+
 class DigitalDelayEngine {
-    @Volatile var isRunning = false
+    @Volatile var isEngineRunning = false
+    @Volatile var micEnabled = false
     @Volatile var isBypassed = true
     @Volatile var echoLevel = 0.50f
     @Volatile var feedback = 0.45f
@@ -103,8 +153,18 @@ class DigitalDelayEngine {
     @Volatile var modTone = false
     @Volatile var holdLoop = false
     @Volatile var pingPong = false
+    @Volatile var isRecordingWav = false
 
-    private val sampleRate = 48000
+    @Volatile var fileSamples: FloatArray? = null
+    @Volatile var isFilePlaying = false
+    @Volatile var fileLoop = true
+    @Volatile var fileVolume = 1.0f
+    @Volatile var filePositionSamples = 0
+
+    @Volatile var inputPeak = 0f
+    @Volatile var outputPeak = 0f
+
+    val sampleRate = 48000
     private val maxDelaySamples = sampleRate * 4
     private val bufferL = FloatArray(maxDelaySamples)
     private val bufferR = FloatArray(maxDelaySamples)
@@ -113,12 +173,40 @@ class DigitalDelayEngine {
     private var lowPassR = 0f
     private var lfoPhase = 0.0
 
-    @SuppressLint("MissingPermission")
-    fun start() {
-        if (isRunning) return
-        isRunning = true
+    val eqGains = floatArrayOf(0f, -1f, 2f, 3f, 2f)
+    private val eqFreqs = floatArrayOf(80f, 250f, 1000f, 4000f, 10000f)
+    private val eqFilters = Array(5) { idx ->
+        BiquadFilter().apply { configurePeaking(48000f, eqFreqs[idx], 1.1f, eqGains[idx]) }
+    }
 
-        thread(start = true, name = "DSP-Audio-Thread") {
+    private var recStream: ByteArrayOutputStream? = null
+
+    fun setEqBand(band: Int, gainDb: Float) {
+        if (band in 0..4) {
+            eqGains[band] = gainDb
+            eqFilters[band].configurePeaking(sampleRate.toFloat(), eqFreqs[band], 1.1f, gainDb)
+        }
+    }
+
+    fun startRecording() {
+        recStream = ByteArrayOutputStream()
+        isRecordingWav = true
+    }
+
+    fun stopAndSaveRecording(context: Context): String? {
+        isRecordingWav = false
+        val pcmBytes = recStream?.toByteArray() ?: return null
+        recStream = null
+        if (pcmBytes.isEmpty()) return null
+        return writeWavToDownloads(context, "DigitalDelayMAX_Live_${System.currentTimeMillis()}.wav", pcmBytes)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun ensureStarted() {
+        if (isEngineRunning) return
+        isEngineRunning = true
+
+        thread(start = true, name = "Studio-DSP-Thread") {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
 
             val minRecBuf = AudioRecord.getMinBufferSize(
@@ -128,13 +216,16 @@ class DigitalDelayEngine {
                 sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
             )
 
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minRecBuf.coerceAtLeast(1024)
-            )
+            var recorder: AudioRecord? = null
+            try {
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minRecBuf.coerceAtLeast(1024)
+                )
+            } catch (_: Exception) {}
 
             val player = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -155,71 +246,304 @@ class DigitalDelayEngine {
                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
 
-            val inBuf = ShortArray(256)
-            val outBuf = ShortArray(512)
-            recorder.startRecording()
+            val frameSize = 256
+            val micBuf = ShortArray(frameSize)
+            val outBuf = ShortArray(frameSize * 2)
+            var recActive = false
             player.play()
 
-            while (isRunning) {
-                val readCount = recorder.read(inBuf, 0, inBuf.size)
-                if (readCount > 0) {
-                    for (i in 0 until readCount) {
-                        val dry = inBuf[i] / 32768f
-
-                        var modOffset = 0f
-                        if (modTone) {
-                            lfoPhase += 2.0 * Math.PI * 1.6 / sampleRate
-                            if (lfoPhase > 2.0 * Math.PI) lfoPhase -= 2.0 * Math.PI
-                            modOffset = (sin(lfoPhase) * 3.5).toFloat()
-                        }
-
-                        val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
-                            .toInt().coerceIn(1, maxDelaySamples - 1)
-
-                        var readIdx = writeIndex - delaySamples
-                        if (readIdx < 0) readIdx += maxDelaySamples
-
-                        var dL = bufferL[readIdx]
-                        var dR = bufferR[readIdx]
-
-                        if (analogTone) {
-                            lowPassL += 0.24f * (dL - lowPassL)
-                            lowPassR += 0.24f * (dR - lowPassR)
-                            dL = lowPassL
-                            dR = lowPassR
-                        }
-
-                        val fb = if (holdLoop) 0.97f else (feedback * 0.88f)
-                        if (pingPong) {
-                            bufferL[writeIndex] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
-                            bufferR[writeIndex] = (dL * fb).coerceIn(-0.98f, 0.98f)
-                        } else {
-                            val nextSample = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
-                            bufferL[writeIndex] = nextSample
-                            bufferR[writeIndex] = nextSample
-                        }
-
-                        writeIndex = (writeIndex + 1) % maxDelaySamples
-
-                        val outL = if (isBypassed) dry else (dry + dL * echoLevel).coerceIn(-1f, 1f)
-                        val outR = if (isBypassed) dry else (dry + dR * echoLevel).coerceIn(-1f, 1f)
-
-                        outBuf[i * 2] = (outL * 32767f).toInt().toShort()
-                        outBuf[i * 2 + 1] = (outR * 32767f).toInt().toShort()
-                    }
-                    player.write(outBuf, 0, readCount * 2)
+            while (isEngineRunning) {
+                if (micEnabled && !recActive && recorder != null) {
+                    try {
+                        recorder.startRecording()
+                        recActive = true
+                    } catch (_: Exception) {}
+                } else if (!micEnabled && recActive && recorder != null) {
+                    try {
+                        recorder.stop()
+                    } catch (_: Exception) {}
+                    recActive = false
                 }
+
+                val readCount = if (recActive && recorder != null) {
+                    recorder.read(micBuf, 0, frameSize).coerceAtLeast(0)
+                } else {
+                    frameSize
+                }
+
+                var inMax = 0f
+                var outMax = 0f
+                val activeFile = fileSamples
+
+                for (i in 0 until readCount) {
+                    var dry = if (recActive && i < micBuf.size) (micBuf[i] / 32768f) else 0f
+
+                    if (isFilePlaying && activeFile != null && activeFile.isNotEmpty()) {
+                        if (filePositionSamples < activeFile.size) {
+                            dry += activeFile[filePositionSamples] * fileVolume
+                            filePositionSamples++
+                        } else if (fileLoop) {
+                            filePositionSamples = 0
+                        } else {
+                            isFilePlaying = false
+                        }
+                    }
+
+                    // 5-Band EQ
+                    for (b in 0..4) {
+                        dry = eqFilters[b].process(dry)
+                    }
+                    dry = dry.coerceIn(-1f, 1f)
+
+                    val absDry = abs(dry)
+                    if (absDry > inMax) inMax = absDry
+
+                    var modOffset = 0f
+                    if (modTone) {
+                        lfoPhase += 2.0 * Math.PI * 1.6 / sampleRate
+                        if (lfoPhase > 2.0 * Math.PI) lfoPhase -= 2.0 * Math.PI
+                        modOffset = (sin(lfoPhase) * 3.5).toFloat()
+                    }
+val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
+                        .toInt().coerceIn(1, maxDelaySamples - 1)
+
+                    var readIdx = writeIndex - delaySamples
+                    if (readIdx < 0) readIdx += maxDelaySamples
+
+                    var dL = bufferL[readIdx]
+                    var dR = bufferR[readIdx]
+
+                    if (analogTone) {
+                        lowPassL += 0.24f * (dL - lowPassL)
+                        lowPassR += 0.24f * (dR - lowPassR)
+                        dL = lowPassL
+                        dR = lowPassR
+                    }
+
+                    val fb = if (holdLoop) 0.97f else (feedback * 0.88f)
+                    if (pingPong) {
+                        bufferL[writeIndex] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
+                        bufferR[writeIndex] = (dL * fb).coerceIn(-0.98f, 0.98f)
+                    } else {
+                        val nextSample = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
+                        bufferL[writeIndex] = nextSample
+                        bufferR[writeIndex] = nextSample
+                    }
+
+                    writeIndex = (writeIndex + 1) % maxDelaySamples
+
+                    val outL = if (isBypassed) dry else (dry + dL * echoLevel).coerceIn(-1f, 1f)
+                    val outR = if (isBypassed) dry else (dry + dR * echoLevel).coerceIn(-1f, 1f)
+
+                    val absOut = max(abs(outL), abs(outR))
+                    if (absOut > outMax) outMax = absOut
+
+                    val sL = (outL * 32767f).toInt().toShort()
+                    val sR = (outR * 32767f).toInt().toShort()
+                    outBuf[i * 2] = sL
+                    outBuf[i * 2 + 1] = sR
+
+                    if (isRecordingWav) {
+                        recStream?.write(sL.toInt() and 0xFF)
+                        recStream?.write((sL.toInt() shr 8) and 0xFF)
+                        recStream?.write(sR.toInt() and 0xFF)
+                        recStream?.write((sR.toInt() shr 8) and 0xFF)
+                    }
+                }
+
+                inputPeak = inMax
+                outputPeak = outMax
+                player.write(outBuf, 0, readCount * 2)
             }
 
-            recorder.stop()
-            recorder.release()
-            player.stop()
-            player.release()
+            try {
+                if (recActive) recorder?.stop()
+                recorder?.release()
+                player.stop()
+                player.release()
+            } catch (_: Exception) {}
         }
     }
 
-    fun stop() {
-        isRunning = false
+    fun renderFileWithEchoToWav(context: Context): String? {
+        val src = fileSamples ?: return null
+        val tailSamples = (sampleRate * 2.5f).toInt()
+        val total = src.size + tailSamples
+        val dBufL = FloatArray(maxDelaySamples)
+        val dBufR = FloatArray(maxDelaySamples)
+        var wIdx = 0
+        var lpL = 0f; var lpR = 0f
+        val delaySamp = ((delayMs / 1000f) * sampleRate).toInt().coerceIn(1, maxDelaySamples - 1)
+        val fb = feedback * 0.88f
+        val pcmOut = ByteArray(total * 4)
+
+        for (i in 0 until total) {
+            val dry = if (i < src.size) src[i] * fileVolume else 0f
+            var rIdx = wIdx - delaySamp
+            if (rIdx < 0) rIdx += maxDelaySamples
+            var dL = dBufL[rIdx]
+            var dR = dBufR[rIdx]
+            if (analogTone) {
+                lpL += 0.24f * (dL - lpL)
+                lpR += 0.24f * (dR - lpR)
+                dL = lpL; dR = lpR
+            }
+            if (pingPong) {
+                dBufL[wIdx] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
+                dBufR[wIdx] = (dL * fb).coerceIn(-0.98f, 0.98f)
+            } else {
+                val nxt = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
+                dBufL[wIdx] = nxt; dBufR[wIdx] = nxt
+            }
+            wIdx = (wIdx + 1) % maxDelaySamples
+            val outL = (dry + dL * echoLevel).coerceIn(-1f, 1f)
+            val outR = (dry + dR * echoLevel).coerceIn(-1f, 1f)
+            val sL = (outL * 32767f).toInt().toShort()
+            val sR = (outR * 32767f).toInt().toShort()
+            val off = i * 4
+            pcmOut[off] = (sL.toInt() and 0xFF).toByte()
+            pcmOut[off + 1] = ((sL.toInt() shr 8) and 0xFF).toByte()
+            pcmOut[off + 2] = (sR.toInt() and 0xFF).toByte()
+            pcmOut[off + 3] = ((sR.toInt() shr 8) and 0xFF).toByte()
+        }
+        return writeWavToDownloads(context, "DigitalDelayMAX_Echo_${System.currentTimeMillis()}.wav", pcmOut)
+    }
+
+    private fun writeWavToDownloads(context: Context, fileName: String, pcmData: ByteArray): String? {
+        return try {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, fileName)
+            FileOutputStream(outFile).use { fos ->
+                val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                header.put("RIFF".toByteArray())
+                header.putInt(36 + pcmData.size)
+                header.put("WAVE".toByteArray())
+                header.put("fmt ".toByteArray())
+                header.putInt(16)
+                header.putShort(1) // PCM
+                header.putShort(2) // Stereo
+                header.putInt(sampleRate)
+                header.putInt(sampleRate * 4)
+                header.putShort(4)
+                header.putShort(16)
+                header.put("data".toByteArray())
+                header.putInt(pcmData.size)
+                fos.write(header.array())
+                fos.write(pcmData)
+            }
+            outFile.absolutePath
+        } catch (e: Exception) {
+            try {
+                val fallback = File(context.getExternalFilesDir(null), fileName)
+                FileOutputStream(fallback).use { it.write(pcmData) }
+                fallback.absolutePath
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+fun generateDemoNaatPhrase(): FloatArray {
+        val len = sampleRate * 3
+        val out = FloatArray(len)
+        val notes = floatArrayOf(293.66f, 329.63f, 392.00f, 440.00f, 392.00f)
+        for (i in 0 until len) {
+            val t = i.toFloat() / sampleRate
+            val idx = (t / 0.55f).toInt().coerceIn(0, notes.size - 1)
+            val localT = t % 0.55f
+            val env = if (localT < 0.42f) sin((localT / 0.42f) * Math.PI).toFloat() else 0f
+            val vibrato = 1f + 0.012f * sin(2.0 * Math.PI * 5.5 * t).toFloat()
+            out[i] = 0.35f * env * sin(2.0 * Math.PI * notes[idx] * vibrato * t).toFloat()
+        }
+        return out
+    }
+
+    fun decodeAudioUri(context: Context, uri: Uri): FloatArray? {
+        return try {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(context, uri, null)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return null
+            extractor.selectTrack(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+
+            val codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val rawFloats = ArrayList<Float>(srcRate * 10)
+            val info = MediaCodec.BufferInfo()
+            var sawInputEOS = false
+            var sawOutputEOS = false
+
+            while (!sawOutputEOS) {
+                if (!sawInputEOS) {
+                    val inIdx = codec.dequeueInputBuffer(5000)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)!!
+                        val sampleSize = extractor.readSampleData(inBuf, 0)
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            sawInputEOS = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 5000)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)!!
+                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                    val shortCount = info.size / 2
+                    var i = 0
+                    while (i < shortCount) {
+                        var sum = 0f
+                        for (c in 0 until channels) {
+                            if (i + c < shortCount) {
+                                sum += outBuf.getShort((i + c) * 2) / 32768f
+                            }
+                        }
+                        rawFloats.add(sum / channels)
+                        i += channels
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOutputEOS = true
+                }
+            }
+            codec.stop()
+            codec.release()
+            extractor.release()
+
+            if (srcRate == sampleRate) {
+                rawFloats.toFloatArray()
+            } else {
+                val ratio = srcRate.toDouble() / sampleRate.toDouble()
+                val outLen = (rawFloats.size / ratio).toInt()
+                FloatArray(outLen) { idx ->
+                    val srcPos = (idx * ratio).toInt().coerceIn(0, rawFloats.size - 1)
+                    rawFloats[srcPos]
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun stopAll() {
+        isEngineRunning = false
     }
 }
 class MainActivity : ComponentActivity() {
@@ -228,24 +552,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            DigitalDelayMaxScreen(dspEngine)
+            DigitalDelayMaxCloneApp(dspEngine)
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        dspEngine.stop()
+        dspEngine.stopAll()
     }
 }
 
 @Composable
-fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
+fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     val context = LocalContext.current
+
     var micOn by remember { mutableStateOf(false) }
     var isBypassed by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var pingPong by remember { mutableStateOf(false) }
     var holdLoop by remember { mutableStateOf(false) }
+    var isRecording by remember { mutableStateOf(false) }
     var urduMode by remember { mutableStateOf(false) }
 
     var level by remember { mutableFloatStateOf(0.50f) }
@@ -253,269 +579,455 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
     var timeNorm by remember { mutableFloatStateOf(0.50f) }
     var modeIdx by remember { mutableIntStateOf(2) }
     var themeIdx by remember { mutableIntStateOf(0) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Pedal, 1=FileEcho, 2=Presets, 3=Themes, 4=EQ
 
-    var showPresets by remember { mutableStateOf(false) }
-    var showThemes by remember { mutableStateOf(false) }
-    var editingKnobLabel by remember { mutableStateOf<String?>(null) }
-    var editingKnobText by remember { mutableStateOf("") }
+    var inPeakUi by remember { mutableFloatStateOf(0f) }
+    var outPeakUi by remember { mutableFloatStateOf(0f) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
 
+    // File Echo Studio state
+    var loadedFileName by remember { mutableStateOf("No audio file loaded") }
+    var filePlaying by remember { mutableStateOf(false) }
+    var fileLoop by remember { mutableStateOf(true) }
+    var trackVol by remember { mutableFloatStateOf(1.0f) }
+    var scrubProgress by remember { mutableFloatStateOf(0f) }
+    var timeDisplayStr by remember { mutableStateOf("00:00 / 00:00") }
+
+    // Preset search & filter
+    var presetQuery by remember { mutableStateOf("") }
+    var presetCategory by remember { mutableStateOf("All") }
+
+    // EQ state
+    val eqValues = remember { mutableStateListOf(0f, -1f, 2f, 3f, 2f) }
+
+    // Editable knob number dialog
+    var editKnobTitle by remember { mutableStateOf<String?>(null) }
+    var editKnobInput by remember { mutableStateOf("") }
+
     val theme = CHASSIS_THEMES[themeIdx]
-    val modeName = DELAY_MODES[modeIdx].first
-    val maxMs = DELAY_MODES[modeIdx].second
-    val activeMs = (25f + timeNorm * (maxMs - 25f)).toInt()
+    val modeSpec = DELAY_MODES[modeIdx]
+    val activeMs = (25f + timeNorm * (modeSpec.maxMs - 25f)).toInt()
     val bpm = (60000 / activeMs.coerceAtLeast(30)).coerceIn(20, 999)
 
-    LaunchedEffect(level, feedback, timeNorm, modeIdx, isBypassed, pingPong, holdLoop) {
+    LaunchedEffect(Unit) {
+        engine.ensureStarted()
+        while (true) {
+            kotlinx.coroutines.delay(50)
+            inPeakUi = engine.inputPeak
+            outPeakUi = engine.outputPeak
+            filePlaying = engine.isFilePlaying
+            val samples = engine.fileSamples
+            if (samples != null && samples.isNotEmpty()) {
+                val curSec = engine.filePositionSamples / engine.sampleRate
+                val totSec = samples.size / engine.sampleRate
+                scrubProgress = engine.filePositionSamples.toFloat() / samples.size.toFloat()
+                timeDisplayStr = String.format("%02d:%02d / %02d:%02d", curSec / 60, curSec % 60, totSec / 60, totSec % 60)
+            }
+        }
+    }
+LaunchedEffect(level, feedback, timeNorm, modeIdx, isBypassed, pingPong, holdLoop) {
         engine.echoLevel = level
         engine.feedback = feedback
         engine.delayMs = activeMs.toFloat()
         engine.isBypassed = isBypassed
         engine.pingPong = pingPong
         engine.holdLoop = holdLoop
-        engine.analogTone = (modeName == "ANALOG")
-        engine.modTone = (modeName == "MOD")
+        engine.analogTone = (modeSpec.name == "ANALOG")
+        engine.modTone = (modeSpec.name == "MOD")
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             micOn = true
+            engine.micEnabled = true
             isBypassed = false
-            engine.start()
+            Toast.makeText(context, "Live Mic Active — Use wired earphones!", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Microphone permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            loadedFileName = "Decoding audio..."
+            thread {
+                val decoded = engine.decodeAudioUri(context, uri)
+                if (decoded != null) {
+                    engine.fileSamples = decoded
+                    engine.filePositionSamples = 0
+                    loadedFileName = uri.lastPathSegment ?: "Loaded_Audio_Track.wav"
+                    isBypassed = false
+                } else {
+                    loadedFileName = "Could not decode file"
+                }
+            }
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF09090B))
-            .padding(10.dp)
+            .background(Color(0xFF0A0A0D))
+            .padding(8.dp)
     ) {
+        // ==================== MAIN HARDWARE PEDAL CHASSIS ====================
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(32.dp))
                 .background(theme.chassisBg)
                 .border(3.dp, theme.chassisBorder, RoundedCornerShape(32.dp))
-                .padding(14.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // ================= UPPER BLACK CONTROL DECK =================
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(theme.deckBg)
-                    .padding(14.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
+                    .padding(12.dp)
             ) {
+                // Top Row: 8-Segment IN Meter | CHECK Jewel LED | 8-Segment OUT Meter
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("IN ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    LedMeter8(label = "IN", peak = inPeakUi)
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(12.dp)
+                                .size(14.dp)
                                 .clip(CircleShape)
-                                .background(if (isBypassed) Color(0xFF7F1D1D) else Color(0xFF22C55E))
+                                .background(if (isBypassed) Color(0xFF7F1D1D) else Color(0xFF34D399))
+                                .border(1.dp, if (isBypassed) Color(0xFFB91C1C) else Color(0xFFA7F3D0), CircleShape)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("CHECK", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("CHECK", color = Color(0xFFE5E7EB), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
                     }
-                    Text("OUT ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+
+                    LedMeter8(label = "OUT", peak = outPeakUi)
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
+                // 3 Upper Knobs with Tick Marks, Value Arc, - / + Steppers & Editable Number
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    ProRotaryKnob(
-                        label = if (urduMode) "گونج" else "E.LEVEL",
+                    StudioHardwareKnob(
+                        label = if (urduMode) "گونج لیول" else "E.LEVEL",
                         value = level,
-                        knobColor = theme.knobColor,
+                        knobTop = theme.knobTop,
+                        knobEdge = theme.knobEdge,
                         arcColor = Color(0xFF38BDF8),
                         locked = isLocked,
                         onValueChange = { level = it },
                         onTapNumber = {
                             if (!isLocked) {
-                                editingKnobLabel = "E.LEVEL"
-                                editingKnobText = String.format("%.1f", level * 10f)
+                                editKnobTitle = "E.LEVEL"
+                                editKnobInput = String.format("%.1f", level * 10f)
                             }
                         }
                     )
-                    ProRotaryKnob(
+                    StudioHardwareKnob(
                         label = if (urduMode) "تکرار" else "FEEDBACK",
                         value = feedback,
-                        knobColor = theme.knobColor,
+                        knobTop = theme.knobTop,
+                        knobEdge = theme.knobEdge,
                         arcColor = Color(0xFF34D399),
                         locked = isLocked,
                         onValueChange = { feedback = it },
                         onTapNumber = {
                             if (!isLocked) {
-                                editingKnobLabel = "FEEDBACK"
-                                editingKnobText = String.format("%.1f", feedback * 10f)
+                                editKnobTitle = "FEEDBACK"
+                                editKnobInput = String.format("%.1f", feedback * 10f)
                             }
                         }
                     )
-                    ProRotaryKnob(
+                    StudioHardwareKnob(
                         label = if (urduMode) "وقفہ" else "TIME",
                         value = timeNorm,
-                        knobColor = theme.knobColor,
+                        knobTop = theme.knobTop,
+                        knobEdge = theme.knobEdge,
                         arcColor = Color(0xFFFBBF24),
                         locked = isLocked,
                         onValueChange = { timeNorm = it },
                         onTapNumber = {
                             if (!isLocked) {
-                                editingKnobLabel = "TIME"
-                                editingKnobText = String.format("%.1f", timeNorm * 10f)
+                                editKnobTitle = "TIME"
+                                editKnobInput = String.format("%.1f", timeNorm * 10f)
                             }
                         }
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+Spacer(Modifier.height(8.dp))
 
+                // Center 6-Mode Rotary Selector Dial matching Screenshot 2
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("TAP: SET", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text("($bpm BPM)", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(62.dp)
-                                .clip(CircleShape)
-                                .background(theme.knobColor)
-                                .border(2.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .clickable { if (!isLocked) modeIdx = (modeIdx + 1) % DELAY_MODES.size },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(modeName, color = Color(0xFF0F172A), fontWeight = FontWeight.Black, fontSize = 11.sp)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text("${activeMs}ms", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("HOLD: LOOP", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text(if (holdLoop) "HOLDING" else "READY", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TactilePillButton("TAP ($bpm)", theme.accent) {
-                        val now = System.currentTimeMillis()
-                        if (lastTapMs > 0 && (now - lastTapMs) in 50..2500) {
-                            val interval = (now - lastTapMs).toFloat().coerceIn(25f, maxMs)
-                            timeNorm = ((interval - 25f) / (maxMs - 25f)).coerceIn(0f, 1f)
-                        }
-                        lastTapMs = now
+                    // Left TAP Info
+                    Column(modifier = Modifier.weight(0.26f)) {
+                        Text("TAP: SET", color = Color(0xFF9CA3AF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text("TEMPO", color = Color(0xFF9CA3AF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text("($bpm BPM)", color = Color(0xFF38BDF8), fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                     }
-                    TactilePillButton(if (pingPong) "L ↔ R: ON" else "L ↔ R: OFF", theme.accent) {
-                        pingPong = !pingPong
-                    }
-                }
 
-                Spacer(Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TactilePillButton(if (holdLoop) "LOOP: ON" else "LOOP", theme.accent) {
-                        holdLoop = !holdLoop
-                    }
-                    TactilePillButton("↻ RESET", theme.accent) {
-                        isLocked = false; holdLoop = false; pingPong = false
-                        modeIdx = 2; level = 0.50f; feedback = 0.45f; timeNorm = 0.50f
-                    }
-                    TactilePillButton(if (urduMode) "UR" else "EN", theme.accent) {
-                        urduMode = !urduMode
-                    }
-                }
-            }
-Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Digital Delay MAX",
-                    color = theme.accent,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            if (!micOn) {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) {
-                                    micOn = true
-                                    isBypassed = false
-                                    engine.start()
-                                } else {
-                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            } else {
-                                micOn = false
-                                engine.stop()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (micOn) Color(0xFF10B981) else Color(0xFFE11D48)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    // Center Mode Selector with Surrounding Labels
+                    Column(
+                        modifier = Modifier.weight(0.48f),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ModeTextPill("800ms", modeIdx == 2) { if (!isLocked) modeIdx = 2 }
+                            Text("•", color = Color(0xFF6B7280), fontSize = 8.sp)
+                            ModeTextPill("3200ms", modeIdx == 3) { if (!isLocked) modeIdx = 3 }
+                            Text("•", color = Color(0xFF6B7280), fontSize = 8.sp)
+                            ModeTextPill("MOD", modeIdx == 4) { if (!isLocked) modeIdx = 4 }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(vertical = 3.dp)
+                        ) {
+                            ModeTextPill("200ms", modeIdx == 1) { if (!isLocked) modeIdx = 1 }
+
+                            // Rotating Mode Dial
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(listOf(theme.knobTop, theme.knobEdge, Color(0xFF1E2436)))
+                                    )
+                                    .clickable { if (!isLocked) modeIdx = (modeIdx + 1) % DELAY_MODES.size },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val rad = Math.toRadians((modeSpec.angleDeg - 90f).toDouble())
+                                    val rOut = size.minDimension * 0.44f
+                                    val rIn = size.minDimension * 0.14f
+                                    drawLine(
+                                        color = Color.White,
+                                        start = Offset(center.x + (rIn * cos(rad)).toFloat(), center.y + (rIn * sin(rad)).toFloat()),
+                                        end = Offset(center.x + (rOut * cos(rad)).toFloat(), center.y + (rOut * sin(rad)).toFloat()),
+                                        strokeWidth = 3.dp.toPx(),
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+
+                            ModeTextPill("ANALOG", modeIdx == 5) { if (!isLocked) modeIdx = 5 }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ModeTextPill("50ms", modeIdx == 0) { if (!isLocked) modeIdx = 0 }
+                            Text("|", color = Color(0xFF4B5563), fontSize = 9.sp)
+                            Text("${activeMs}ms", color = Color(0xFF38BDF8), fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+
+                    // Right HOLD Info
+                    Column(modifier = Modifier.weight(0.26f), horizontalAlignment = Alignment.End) {
+                        Text("HOLD: ECHO", color = Color(0xFF9CA3AF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text("LOOP", color = Color(0xFF9CA3AF), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (micOn) "MIC: ON" else "MIC: OFF",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp
+                            if (holdLoop) "HOLDING" else "READY",
+                            color = Color(0xFF34D399),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
-
-                    TactilePillButton("FX", theme.accent) { showPresets = true }
-                    TactilePillButton(if (isLocked) "🔒 LOCKED" else "🔓 LOCK", theme.accent) {
-                        isLocked = !isLocked
-                    }
-                    TactilePillButton("🎨", theme.accent) { showThemes = true }
                 }
             }
 
+            // ================= LOWER 2-COLUMN FUNCTION MATRIX (6 BLUE BUTTONS) =================
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                // Row 1: RECORD | [●] [L ↔ R] | PING-PONG
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("RECORD", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (isRecording) "(REC...)" else "(LIVE MIC)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BlueTactileBtn(
+                            label = if (isRecording) "■" else "●",
+                            textColor = if (isRecording) Color.White else Color(0xFFFB7185)
+                        ) {
+                            if (!isRecording) {
+                                engine.startRecording()
+                                isRecording = true
+                                Toast.makeText(context, "🔴 Recording Live Output...", Toast.LENGTH_SHORT).show()
+                            } else {
+                                isRecording = false
+                                val path = engine.stopAndSaveRecording(context)
+                                Toast.makeText(context, if (path != null) "Saved WAV to Downloads!" else "Nothing recorded", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        BlueTactileBtn(label = "L ↔ R") {
+                            pingPong = !pingPong
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text("PING-PONG", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (pingPong) "(ON)" else "(OFF)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                // Row 2: TAP TEMPO | [TAP] [LOOP] | HOLD
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("TAP TEMPO", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("($bpm BPM)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BlueTactileBtn(label = "TAP") {
+                            val now = System.currentTimeMillis()
+                            if (lastTapMs > 0 && (now - lastTapMs) in 50..2500) {
+                                val interval = (now - lastTapMs).toFloat().coerceIn(25f, modeSpec.maxMs)
+                                timeNorm = ((interval - 25f) / (modeSpec.maxMs - 25f)).coerceIn(0f, 1f)
+                            }
+                            lastTapMs = now
+                        }
+                        BlueTactileBtn(label = "LOOP") {
+                            holdLoop = !holdLoop
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text("HOLD", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (holdLoop) "(ACTIVE)" else "(ECHO LOOP)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                // Row 3: RESET | [↻] [EN] | LANGUAGE
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("RESET", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("(ALL)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BlueTactileBtn(label = "↻") {
+                            isLocked = false; holdLoop = false; pingPong = false
+                            modeIdx = 2; level = 0.50f; feedback = 0.45f; timeNorm = 0.50f
+                            Toast.makeText(context, "Reset to Studio Default", Toast.LENGTH_SHORT).show()
+                        }
+                        BlueTactileBtn(label = if (urduMode) "UR" else "EN") {
+                            urduMode = !urduMode
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                        Text("LANGUAGE", color = theme.accentBlue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (urduMode) "(اردو)" else "(English)", color = theme.textMain.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // ================= BRAND + MIC ON/OFF + FX + LOCK PILLS =================
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Digital Delay MAX",
+                    color = theme.accentBlue,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(Modifier.height(5.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // MIC ON/OFF Pill
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (micOn) Color(0xFF059669) else Color(0xFFE11D48))
+                            .clickable {
+                                if (!micOn) {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        micOn = true
+                                        engine.micEnabled = true
+                                        isBypassed = false
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                } else {
+                                    micOn = false
+                                    engine.micEnabled = false
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (micOn) "MIC: ON" else "MIC: OFF",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    // FX Pill
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF2554C7))
+                            .clickable { activeTab = 2 }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("FX", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+
+                    // LOCK Pill
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF2554C7))
+                            .clickable { isLocked = !isLocked }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            if (isLocked) "🔒 LOCKED" else "🔓 LOCK",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            // ================= RIBBED RUBBER STOMP FOOTSWITCH =================
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(78.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF18181B))
-                    .border(2.dp, Color(0xFF3F3F46), RoundedCornerShape(18.dp))
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1A1A20))
+                    .border(2.dp, Color(0xFF3F3F46), RoundedCornerShape(16.dp))
                     .clickable {
-                        if (!micOn) {
+                        if (!micOn && engine.fileSamples == null) {
                             val granted = ContextCompat.checkSelfPermission(
                                 context, Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
                             if (granted) {
                                 micOn = true
+                                engine.micEnabled = true
                                 isBypassed = false
-                                engine.start()
                             } else {
-                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         } else {
                             isBypassed = !isBypassed
@@ -523,123 +1035,459 @@ Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.f
                     },
                 contentAlignment = Alignment.Center
             ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    var y = 8.dp.toPx()
+                    while (y < size.height - 6.dp.toPx()) {
+                        drawLine(
+                            color = Color(0xFF101014),
+                            start = Offset(6.dp.toPx(), y),
+                            end = Offset(size.width - 6.dp.toPx(), y),
+                            strokeWidth = 2.dp.toPx()
+                        )
+                        y += 6.dp.toPx()
+                    }
+                }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black.copy(alpha = 0.75f))
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(9.dp)
                             .clip(CircleShape)
-                            .background(if (isBypassed) Color(0xFFEF4444) else Color(0xFF22C55E))
+                            .background(if (isBypassed) Color(0xFFEF4444) else Color(0xFF34D399))
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         if (isBypassed) "BYPASS OFF" else "EFFECT ON",
-                        color = if (isBypassed) Color(0xFFD4D4D8) else Color(0xFF4ADE80),
+                        color = if (isBypassed) Color(0xFFD4D4D8) else Color(0xFF34D399),
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.sp
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.sp
                     )
+                }
+            }
+
+            // ================= BOTTOM 5-TAB NAVIGATION DOCK =================
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.10f))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val tabs = listOf("🎙️", "🎵", "🎛️", "🎨", "⚙️")
+                tabs.forEachIndexed { idx, icon ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (activeTab == idx) Color.White.copy(alpha = 0.85f) else Color.Transparent)
+                            .clickable { activeTab = idx }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(icon, fontSize = 14.sp)
+                    }
                 }
             }
         }
 
-        if (showPresets) {
-            AlertDialog(
-                onDismissRequest = { showPresets = false },
-                title = { Text("Naat, Qasida & Studio FX Presets", fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PRO_PRESETS.forEach { p ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        modeIdx = p.modeIdx
-                                        level = p.level
-                                        feedback = p.feedback
-                                        timeNorm = p.time
-                                        pingPong = p.pingPong
+        // ==================== FULL-SCREEN STUDIO DRAWERS (TABS 1..4) ====================
+        if (activeTab != 0) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(Color(0xFFF5F1E6))
+                    .padding(16.dp)
+            ) {
+                when (activeTab) {
+                    // ---------- TAB 1: FILE ECHO STUDIO ----------
+                    1 -> {
+                        DrawerHeader("File echo", "DIGITAL AUDIO DECK & WAV EXPORT") { activeTab = 0 }
+                        Spacer(Modifier.height(8.dp))
+                        Text("Select any audio or recitation file to stream through the real-time delay effect engine.", fontSize = 12.sp, color = Color(0xFF475569))
+                        Spacer(Modifier.height(12.dp))
+
+                        Button(
+                            onClick = { audioPickerLauncher.launch("audio/*") },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2554C7))
+                        ) {
+                            Text("📄 Choose Audio File", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .border(1.dp, Color(0xFFD6D3D1), RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                        ) {
+                            Text("🎵 $loadedFileName", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF334155))
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    if (engine.fileSamples == null) {
+                                        Toast.makeText(context, "Load a file or tap Load Demo first", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        engine.isFilePlaying = !engine.isFilePlaying
                                         isBypassed = false
-                                        showPresets = false
                                     }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD6D3D1))
                             ) {
-                                Column(Modifier.padding(10.dp)) {
-                                    Text("${p.id}. ${p.name}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(
-                                        "${p.category} • E.LVL ${String.format("%.1f", p.level*10)} • FB ${String.format("%.1f", p.feedback*10)} • TIME ${String.format("%.1f", p.time*10)}",
-                                        fontSize = 11.sp,
-                                        color = Color.Gray
-                                    )
+                                Text(if (filePlaying) "⏸ PAUSE" else "▶ PLAY", color = Color(0xFF1E293B), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            }
+
+                            Button(
+                                onClick = {
+                                    engine.fileSamples = engine.generateDemoNaatPhrase()
+                                    engine.filePositionSamples = 0
+                                    loadedFileName = "Demo_Naat_Vocal_Phrase.wav"
+                                    isBypassed = false
+                                    Toast.makeText(context, "Demo Vocal Phrase Loaded!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD6D3D1))
+                            ) {
+                                Text("🎵 Load Demo", color = Color(0xFF1E293B), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Loop Playback", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1E293B))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (fileLoop) Color(0xFF2554C7) else Color(0xFF94A3B8))
+                                    .clickable {
+                                        fileLoop = !fileLoop
+                                        engine.fileLoop = fileLoop
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(if (fileLoop) "ON" else "OFF", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .padding(12.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Scrub Audio", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF334155))
+                                Text(timeDisplayStr, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF2554C7), fontFamily = FontFamily.Monospace)
+                            }
+                            Slider(
+                                value = scrubProgress,
+                                onValueChange = { p ->
+                                    scrubProgress = p
+                                    val total = engine.fileSamples?.size ?: 0
+                                    if (total > 0) engine.filePositionSamples = (p * total).toInt().coerceIn(0, total - 1)
+                                }
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🔊 VOL", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF334155))
+                            Slider(
+                                value = trackVol,
+                                onValueChange = { trackVol = it; engine.fileVolume = it },
+                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                            )
+                            Text("${(trackVol * 100).toInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                if (engine.fileSamples == null) {
+                                    Toast.makeText(context, "Load an audio file or Demo first!", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Rendering Studio WAV...", Toast.LENGTH_SHORT).show()
+                                    thread {
+                                        val savedPath = engine.renderFileWithEchoToWav(context)
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            Toast.makeText(
+                                                context,
+                                                if (savedPath != null) "✅ Saved WAV to Downloads!" else "Export failed",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                        ) {
+                            Text("⬇ SAVE WITH ECHO (WAV)", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        }
+                    }
+
+                    // ---------- TAB 2: 22 PRO PRESETS RACK ----------
+                    2 -> {
+                        DrawerHeader("Preset Rack", "22 PRO PRESETS — NAAT, QASIDA & STUDIO FX") { activeTab = 0 }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = presetQuery,
+                            onValueChange = { presetQuery = it },
+                            placeholder = { Text("Search kalam or preset name...", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("All" to "All (22)", "Naat" to "Naat (11)", "Qasida" to "Qasida (3)", "Studio FX" to "Studio FX (8)").forEach { (key, label) ->
+                                val selected = presetCategory == key
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4))
+                                        .clickable { presetCategory = key }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(label, color = if (selected) Color.White else Color(0xFF334155), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val filtered = PRO_PRESETS.filter {
+                                (presetCategory == "All" || it.category == presetCategory) &&
+                                (it.name.contains(presetQuery, ignoreCase = true) || it.category.contains(presetQuery, ignoreCase = true))
+                            }
+                            filtered.forEach { p ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White)
+                                        .border(1.dp, Color(0xFFE7E5E4), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            val foundMode = DELAY_MODES.indexOfFirst { it.name == p.modeName }
+                                            if (foundMode >= 0) modeIdx = foundMode
+                                            level = p.level / 10f
+                                            feedback = p.feedback / 10f
+                                            timeNorm = p.time / 10f
+                                            pingPong = p.pingPong
+                                            isBypassed = false
+                                            activeTab = 0
+                                            Toast.makeText(context, "Loaded: ${p.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(12.dp)
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${p.category.uppercase()} • ${p.modeName}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
+                                        Text("● READY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("${p.id}. ${p.name}", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFFF1F5F9))
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("E.LVL ${p.level}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Text("FB ${p.feedback}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Text("TIME ${p.time}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Text("PP ${if (p.pingPong) "ON" else "OFF"}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2554C7))
+                                    }
                                 }
                             }
                         }
                     }
-                },
-confirmButton = {
-                    TextButton(onClick = { showPresets = false }) { Text("Close") }
-                }
-            )
-        }
 
-        if (showThemes) {
-            AlertDialog(
-                onDismissRequest = { showThemes = false },
-                title = { Text("4 Custom Chassis Finishes", fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CHASSIS_THEMES.forEachIndexed { index, t ->
-                            Button(
-                                onClick = { themeIdx = index; showThemes = false },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = t.accent)
-                            ) {
-                                Text(t.name, color = Color.White, fontWeight = FontWeight.Bold)
+                    // ---------- TAB 3: 4 CUSTOM CHASSIS THEMES ----------
+                    3 -> {
+                        DrawerHeader("Themes", "4 CUSTOM CHASSIS FINISHES") { activeTab = 0 }
+                        Spacer(Modifier.height(14.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            for (row in 0..1) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                    for (col in 0..1) {
+                                        val idx = row * 2 + col
+                                        val item = CHASSIS_THEMES[idx]
+                                        val selected = themeIdx == idx
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(Color.White)
+                                                .border(2.dp, if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4), RoundedCornerShape(16.dp))
+                                                .clickable { themeIdx = idx; activeTab = 0 }
+                                                .padding(10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(74.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(item.chassisBg)
+                                                    .border(1.dp, item.chassisBorder, RoundedCornerShape(12.dp))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(28.dp)
+                                                        .background(item.deckBg),
+                                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    repeat(3) {
+                                                        Box(Modifier.size(10.dp).clip(CircleShape).background(item.knobTop))
+                                                    }
+                                                }
+                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Text("Delay", color = item.accentBlue, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                                }
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(item.name, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1E293B))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showThemes = false }) { Text("Close") }
+
+                    // ---------- TAB 4: 5-BAND PARAMETRIC EQ ----------
+                    4 -> {
+                        DrawerHeader("Vocal EQ & DSP", "5-BAND PARAMETRIC EQUALIZER") { activeTab = 0 }
+                        Spacer(Modifier.height(12.dp))
+                        val bandLabels = listOf("80 Hz", "250 Hz", "1 kHz", "4 kHz", "10 kHz")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            bandLabels.forEachIndexed { idx, freqLbl ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(freqLbl, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(56.dp))
+                                    Slider(
+                                        value = eqValues[idx],
+                                        onValueChange = { v ->
+                                            eqValues[idx] = v
+                                            engine.setEqBand(idx, v)
+                                        },
+                                        valueRange = -12f..12f,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                    )
+                                    val dbInt = eqValues[idx].roundToInt()
+                                    Text(
+                                        "${if (dbInt > 0) "+" else ""}${dbInt}dB",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.width(44.dp),
+                                        textAlign = TextAlign.End
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFFEFF6FF))
+                                .border(1.dp, Color(0xFFBFDBFE), RoundedCornerShape(14.dp))
+                                .padding(12.dp)
+                        ) {
+                            Text("🎧 Pro Live Mic Monitoring Tip", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color(0xFF1E3A8A))
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Always use wired earphones or studio headphones when turning MIC: ON to prevent loudspeaker feedback.",
+                                fontSize = 11.sp,
+                                color = Color(0xFF1E40AF)
+                            )
+                        }
+                    }
                 }
-            )
+            }
         }
 
-        if (editingKnobLabel != null) {
+        // ==================== EDITABLE KNOB VALUE DIALOG (0.0 – 10.0) ====================
+        if (editKnobTitle != null) {
             AlertDialog(
-                onDismissRequest = { editingKnobLabel = null },
-                title = { Text("Set $editingKnobLabel (0.0 – 10.0)", fontWeight = FontWeight.Bold) },
+                onDismissRequest = { editKnobTitle = null },
+                title = { Text("Set $editKnobTitle (0.0 – 10.0)", fontWeight = FontWeight.Bold) },
                 text = {
                     OutlinedTextField(
-                        value = editingKnobText,
-                        onValueChange = { editingKnobText = it },
+                        value = editKnobInput,
+                        onValueChange = { editKnobInput = it },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        val parsed = editingKnobText.toFloatOrNull()?.coerceIn(0f, 10f)
+                        val parsed = editKnobInput.toFloatOrNull()?.coerceIn(0f, 10f)
                         if (parsed != null) {
-                            when (editingKnobLabel) {
+                            when (editKnobTitle) {
                                 "E.LEVEL" -> level = parsed / 10f
                                 "FEEDBACK" -> feedback = parsed / 10f
                                 "TIME" -> timeNorm = parsed / 10f
                             }
                         }
-                        editingKnobLabel = null
+                        editKnobTitle = null
                     }) { Text("Apply") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { editingKnobLabel = null }) { Text("Cancel") }
+                    TextButton(onClick = { editKnobTitle = null }) { Text("Cancel") }
                 }
             )
         }
@@ -647,10 +1495,36 @@ confirmButton = {
 }
 
 @Composable
-fun ProRotaryKnob(
+fun LedMeter8(label: String, peak: Float) {
+    val litCount = ((peak / 0.45f) * 8f).roundToInt().coerceIn(0, 8)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = Color(0xFF9CA3AF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (i in 0 until 8) {
+                val barColor = when {
+                    i >= litCount -> Color(0xFF262626)
+                    i < 5 -> Color(0xFF34D399)
+                    i < 7 -> Color(0xFFFBBF24)
+                    else -> Color(0xFFF43F5E)
+                }
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(barColor)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun StudioHardwareKnob(
     label: String,
     value: Float,
-    knobColor: Color,
+    knobTop: Color,
+    knobEdge: Color,
     arcColor: Color,
     locked: Boolean,
     onValueChange: (Float) -> Unit,
@@ -660,16 +1534,16 @@ fun ProRotaryKnob(
     val latestVal by rememberUpdatedState(clamped)
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(4.dp))
+        Text(label, color = Color(0xFFE5E7EB), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp)
+        Spacer(Modifier.height(3.dp))
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(74.dp)
                 .pointerInput(locked) {
                     if (!locked) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            val delta = (-dragAmount.y + dragAmount.x * 0.4f) / 420f
+                            val delta = (-dragAmount.y + dragAmount.x * 0.4f) / 360f
                             onValueChange((latestVal + delta).coerceIn(0f, 1f))
                         }
                     }
@@ -677,14 +1551,29 @@ fun ProRotaryKnob(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 4.dp.toPx()
+                // Surrounding Dial Ticks
+                for (t in 0..10) {
+                    val deg = 135f + (t / 10f) * 270f
+                    val rad = Math.toRadians(deg.toDouble())
+                    val r1 = size.minDimension * 0.44f
+                    val r2 = size.minDimension * 0.49f
+                    drawLine(
+                        color = Color(0xFF64748B),
+                        start = Offset(center.x + (r1 * cos(rad)).toFloat(), center.y + (r1 * sin(rad)).toFloat()),
+                        end = Offset(center.x + (r2 * cos(rad)).toFloat(), center.y + (r2 * sin(rad)).toFloat()),
+                        strokeWidth = 1.5.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                val stroke = 3.2.dp.toPx()
+                val inset = 7.dp.toPx()
                 drawArc(
                     color = Color(0xFF1E293B),
                     startAngle = 135f,
                     sweepAngle = 270f,
                     useCenter = false,
-                    topLeft = Offset(stroke, stroke),
-                    size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2, size.height - inset * 2),
                     style = Stroke(width = stroke, cap = StrokeCap.Round)
                 )
                 drawArc(
@@ -692,61 +1581,179 @@ fun ProRotaryKnob(
                     startAngle = 135f,
                     sweepAngle = 270f * clamped,
                     useCenter = false,
-                    topLeft = Offset(stroke, stroke),
-                    size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2, size.height - inset * 2),
                     style = Stroke(width = stroke, cap = StrokeCap.Round)
                 )
             }
+
+            // Metallic Knob Cap
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(knobColor),
+                    .background(Brush.radialGradient(listOf(knobTop, knobEdge, Color(0xFF1E2436)))),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val angleRad = Math.toRadians((135f + clamped * 270f).toDouble())
-                    val rOuter = size.minDimension * 0.42f
-                    val rInner = size.minDimension * 0.12f
+                    val rad = Math.toRadians((135f + clamped * 270f).toDouble())
+                    val rOut = size.minDimension * 0.43f
+                    val rIn = size.minDimension * 0.12f
                     drawLine(
                         color = Color.White,
-                        start = Offset(center.x + (rInner * cos(angleRad)).toFloat(), center.y + (rInner * sin(angleRad)).toFloat()),
-                        end = Offset(center.x + (rOuter * cos(angleRad)).toFloat(), center.y + (rOuter * sin(angleRad)).toFloat()),
-                        strokeWidth = 3.dp.toPx(),
+                        start = Offset(center.x + (rIn * cos(rad)).toFloat(), center.y + (rIn * sin(rad)).toFloat()),
+                        end = Offset(center.x + (rOut * cos(rad)).toFloat(), center.y + (rOut * sin(rad)).toFloat()),
+                        strokeWidth = 2.6.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = 0.14f))
-                .clickable { onTapNumber() }
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        ) {
+
+        // - [ Editable Number ] + Stepper Row
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                String.format("%.1f", clamped * 10f),
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
+                "−",
+                color = Color(0xFF9CA3AF),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clickable { if (!locked) onValueChange((clamped - 0.01f).coerceIn(0f, 1f)) }
+                    .padding(horizontal = 4.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable { onTapNumber() }
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    String.format("%.1f", clamped * 10f),
+                    color = Color(0xFFE5E7EB),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Text(
+                "+",
+                color = Color(0xFF9CA3AF),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clickable { if (!locked) onValueChange((clamped + 0.01f).coerceIn(0f, 1f)) }
+                    .padding(horizontal = 4.dp)
             )
         }
     }
 }
 
 @Composable
-fun TactilePillButton(text: String, bgColor: Color, onClick: () -> Unit) {
+fun ModeTextPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = text,
+        color = if (selected) Color(0xFF38BDF8) else Color(0xFF9CA3AF),
+        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+        fontSize = 8.sp,
+        modifier = Modifier.clickable { onClick() }
+    )
+}
+
+@Composable
+fun BlueTactileBtn(label: String, textColor: Color = Color.White, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .width(44.dp)
+            .height(27.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF3568D4), Color(0xFF234BA8))))
+            .border(1.dp, Color(0xFF163172), RoundedCornerShape(7.dp))
+            .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+        Text(label, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+@Composable
+fun DrawerHeader(title: String, subtitle: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
+            Text(subtitle, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B), letterSpacing = 0.8.sp)
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.1f))
+                .clickable { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("✕", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF334155))
+        }
+    }
+}
+// === END OF FILE ===onValueChange((clamped + 0.01f).coerceIn(0f, 1f)) }
+                    .padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ModeTextPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = text,
+        color = if (selected) Color(0xFF38BDF8) else Color(0xFF9CA3AF),
+        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+        fontSize = 8.sp,
+        modifier = Modifier.clickable { onClick() }
+    )
+}
+
+@Composable
+fun BlueTactileBtn(label: String, textColor: Color = Color.White, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .width(44.dp)
+            .height(27.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF3568D4), Color(0xFF234BA8))))
+            .border(1.dp, Color(0xFF163172), RoundedCornerShape(7.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+@Composable
+fun DrawerHeader(title: String, subtitle: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
+            Text(subtitle, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B), letterSpacing = 0.8.sp)
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.1f))
+                .clickable { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("✕", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF334155))
+        }
     }
 }
 // === END OF FILE ===
