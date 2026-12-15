@@ -103,8 +103,6 @@ class DigitalDelayEngine {
     @Volatile var modTone = false
     @Volatile var holdLoop = false
     @Volatile var pingPong = false
-    @Volatile var inputPeak = 0f
-    @Volatile var outputPeak = 0f
 
     private val sampleRate = 48000
     private val maxDelaySamples = sampleRate * 4
@@ -165,13 +163,8 @@ class DigitalDelayEngine {
             while (isRunning) {
                 val readCount = recorder.read(inBuf, 0, inBuf.size)
                 if (readCount > 0) {
-                    var inMax = 0f
-                    var outMax = 0f
-
                     for (i in 0 until readCount) {
                         val dry = inBuf[i] / 32768f
-                        val absDry = kotlin.math.abs(dry)
-                        if (absDry > inMax) inMax = absDry
 
                         var modOffset = 0f
                         if (modTone) {
@@ -211,14 +204,9 @@ class DigitalDelayEngine {
                         val outL = if (isBypassed) dry else (dry + dL * echoLevel).coerceIn(-1f, 1f)
                         val outR = if (isBypassed) dry else (dry + dR * echoLevel).coerceIn(-1f, 1f)
 
-                        val absOut = kotlin.math.abs(outL)
-                        if (absOut > outMax) outMax = absOut
-
                         outBuf[i * 2] = (outL * 32767f).toInt().toShort()
                         outBuf[i * 2 + 1] = (outR * 32767f).toInt().toShort()
                     }
-                    inputPeak = inMax
-                    outputPeak = outMax
                     player.write(outBuf, 0, readCount * 2)
                 }
             }
@@ -315,7 +303,6 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // ================= UPPER BLACK CONTROL DECK =================
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,7 +331,6 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
 
                 Spacer(Modifier.height(12.dp))
 
-                // 3 Rotary Knobs (Low Sensitivity + Tap Number to Edit)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
@@ -395,7 +381,6 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
 
                 Spacer(Modifier.height(12.dp))
 
-                // Center 6-Mode Selector Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -429,7 +414,6 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                 }
             }
 
-            // ================= LOWER CHASSIS CONTROLS =================
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -469,8 +453,491 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                 }
             }
 
-            // ================= BRAND + MIC ON/OFF + FX + LOCK =================
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Digital Delay MAX",
-                    col
+                    color = theme.accent,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (!micOn) {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    micOn = true
+                                    isBypassed = false
+                                    engine.start()
+                       }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF09090B))
+            .padding(10.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(32.dp))
+                .background(theme.chassisBg)
+                .border(3.dp, theme.chassisBorder, RoundedCornerShape(32.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(theme.deckBg)
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("IN ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(if (isBypassed) Color(0xFF7F1D1D) else Color(0xFF22C55E))
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("CHECK", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text("OUT ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    ProRotaryKnob(
+                        label = if (urduMode) "گونج" else "E.LEVEL",
+                        value = level,
+                        knobColor = theme.knobColor,
+                        arcColor = Color(0xFF38BDF8),
+                        locked = isLocked,
+                        onValueChange = { level = it },
+                        onTapNumber = {
+                            if (!isLocked) {
+                                editingKnobLabel = "E.LEVEL"
+                                editingKnobText = String.format("%.1f", level * 10f)
+                            }
+                        }
+                    )
+                    ProRotaryKnob(
+                        label = if (urduMode) "تکرار" else "FEEDBACK",
+                        value = feedback,
+                        knobColor = theme.knobColor,
+                        arcColor = Color(0xFF34D399),
+                        locked = isLocked,
+                        onValueChange = { feedback = it },
+                        onTapNumber = {
+                            if (!isLocked) {
+                                editingKnobLabel = "FEEDBACK"
+                                editingKnobText = String.format("%.1f", feedback * 10f)
+                            }
+                        }
+                    )
+                    ProRotaryKnob(
+                        label = if (urduMode) "وقفہ" else "TIME",
+                        value = timeNorm,
+                        knobColor = theme.knobColor,
+                        arcColor = Color(0xFFFBBF24),
+                        locked = isLocked,
+                        onValueChange = { timeNorm = it },
+                        onTapNumber = {
+                            if (!isLocked) {
+                                editingKnobLabel = "TIME"
+                                editingKnobText = String.format("%.1f", timeNorm * 10f)
+                            }
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("TAP: SET", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text("($bpm BPM)", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(CircleShape)
+                                .background(theme.knobColor)
+                                .border(2.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                                .clickable { if (!isLocked) modeIdx = (modeIdx + 1) % DELAY_MODES.size },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(modeName, color = Color(0xFF0F172A), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("${activeMs}ms", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("HOLD: LOOP", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(if (holdLoop) "HOLDING" else "READY", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TactilePillButton("TAP ($bpm)", theme.accent) {
+                        val now = System.currentTimeMillis()
+                        if (lastTapMs > 0 && (now - lastTapMs) in 50..2500) {
+                            val interval = (now - lastTapMs).toFloat().coerceIn(25f, maxMs)
+                            timeNorm = ((interval - 25f) / (maxMs - 25f)).coerceIn(0f, 1f)
+                        }
+                        lastTapMs = now
+                    }
+                    TactilePillButton(if (pingPong) "L ↔ R: ON" else "L ↔ R: OFF", theme.accent) {
+                        pingPong = !pingPong
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TactilePillButton(if (holdLoop) "LOOP: ON" else "LOOP", theme.accent) {
+                        holdLoop = !holdLoop
+                    }
+                    TactilePillButton("↻ RESET", theme.accent) {
+                        isLocked = false; holdLoop = false; pingPong = false
+                        modeIdx = 2; level = 0.50f; feedback = 0.45f; timeNorm = 0.50f
+                    }
+                    TactilePillButton(if (urduMode) "UR" else "EN", theme.accent) {
+                        urduMode = !urduMode
+                    }
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Digital Delay MAX",
+                    color = theme.accent,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (!micOn) {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    micOn = true
+                                    isBypassed = false
+                                    engine.start()
+                                } else {
+                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            } else {
+                                micOn = false
+                                engine.stop()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (micOn) Color(0xFF10B981) else Color(0xFFE11D48)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (micOn) "MIC: ON" else "MIC: OFF",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    TactilePillButton("FX", theme.accent) { showPresets = true }
+                    TactilePillButton(if (isLocked) "🔒 LOCKED" else "🔓 LOCK", theme.accent) {
+                        isLocked = !isLocked
+                    }
+                    TactilePillButton("🎨", theme.accent) { showThemes = true }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(78.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF18181B))
+                    .border(2.dp, Color(0xFF3F3F46), RoundedCornerShape(18.dp))
+                    .clickable {
+                        if (!micOn) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                micOn = true
+                                isBypassed = false
+                                engine.start()
+                            } else {
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        } else {
+                            isBypassed = !isBypassed
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.75f))
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (isBypassed) Color(0xFFEF4444) else Color(0xFF22C55E))
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isBypassed) "BYPASS OFF" else "EFFECT ON",
+                        color = if (isBypassed) Color(0xFFD4D4D8) else Color(0xFF4ADE80),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        if (showPresets) {
+            AlertDialog(
+                onDismissRequest = { showPresets = false },
+                title = { Text("Naat, Qasida & Studio FX Presets", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PRO_PRESETS.forEach { p ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        modeIdx = p.modeIdx
+                                        level = p.level
+                                        feedback = p.feedback
+                                        timeNorm = p.time
+                                        pingPong = p.pingPong
+                                        isBypassed = false
+                                        showPresets = false
+                                    }
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text("${p.id}. ${p.name}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        "${p.category} • E.LVL ${String.format("%.1f", p.level*10)} • FB ${String.format("%.1f", p.feedback*10)} • TIME ${String.format("%.1f", p.time*10)}",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showPresets = false }) { Text("Close") }
+                }
+            )
+        }
+
+        if (showThemes) {
+            AlertDialog(
+                onDismissRequest = { showThemes = false },
+                title = { Text("4 Custom Chassis Finishes", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CHASSIS_THEMES.forEachIndexed { index, t ->
+                            Button(
+                                onClick = { themeIdx = index; showThemes = false },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = t.accent)
+                            ) {
+                                Text(t.name, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showThemes = false }) { Text("Close") }
+                }
+            )
+        }
+
+        if (editingKnobLabel != null) {
+            AlertDialog(
+                onDismissRequest = { editingKnobLabel = null },
+                title = { Text("Set $editingKnobLabel (0.0 – 10.0)", fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = editingKnobText,
+                        onValueChange = { editingKnobText = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val parsed = editingKnobText.toFloatOrNull()?.coerceIn(0f, 10f)
+                        if (parsed != null) {
+                            when (editingKnobLabel) {
+                                "E.LEVEL" -> level = parsed / 10f
+                                "FEEDBACK" -> feedback = parsed / 10f
+                                "TIME" -> timeNorm = parsed / 10f
+                            }
+                        }
+                        editingKnobLabel = null
+                    }) { Text("Apply") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingKnobLabel = null }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun ProRotaryKnob(
+    label: String,
+    value: Float,
+    knobColor: Color,
+    arcColor: Color,
+    locked: Boolean,
+    onValueChange: (Float) -> Unit,
+    onTapNumber: () -> Unit
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    val latestVal by rememberUpdatedState(clamped)
+
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .pointerInput(locked) {
+                    if (!locked) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val delta = (-dragAmount.y + dragAmount.x * 0.4f) / 420f
+                            onValueChange((latestVal + delta).coerceIn(0f, 1f))
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stroke = 4.dp.toPx()
+                drawArc(
+                    color = Color(0xFF1E293B),
+                    startAngle = 135f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(stroke, stroke),
+                    size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = arcColor,
+                    startAngle = 135f,
+                    sweepAngle = 270f * clamped,
+                    useCenter = false,
+                    topLeft = Offset(stroke, stroke),
+                    size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(knobColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val angleRad = Math.toRadians((135f + clamped * 270f).toDouble())
+                    val rOuter = size.minDimension * 0.42f
+                    val rInner = size.minDimension * 0.12f
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(center.x + (rInner * cos(angleRad)).toFloat(), center.y + (rInner * sin(angleRad)).toFloat()),
+                        end = Offset(center.x + (rOuter * cos(angleRad)).toFloat(), center.y + (rOuter * sin(angleRad)).toFloat()),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = 0.14f))
+                .clickable { onTapNumber() }
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Text(
+                String.format("%.1f", clamped * 10f),
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+fun TactilePillButton(text: String, bgColor: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+    }
+}
+// === END OF FILE ===
+```
