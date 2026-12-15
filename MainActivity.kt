@@ -1,5 +1,3 @@
-
-```kotlin
 package com.digitaldelay.max
 
 import android.Manifest
@@ -752,4 +750,3 @@ fun TactilePillButton(text: String, bgColor: Color, onClick: () -> Unit) {
     }
 }
 // === END OF FILE ===
-```
