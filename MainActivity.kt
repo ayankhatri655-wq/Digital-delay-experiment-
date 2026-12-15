@@ -303,7 +303,8 @@ class DigitalDelayEngine {
                         if (lfoPhase > 2.0 * Math.PI) lfoPhase -= 2.0 * Math.PI
                         modOffset = (sin(lfoPhase) * 3.5).toFloat()
                     }
-val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
+
+                    val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
                         .toInt().coerceIn(1, maxDelaySamples - 1)
 
                     var readIdx = writeIndex - delaySamples
@@ -364,7 +365,7 @@ val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
         }
     }
 
-    fun renderFileWithEchoToWav(context: Context): String? {
+fun renderFileWithEchoToWav(context: Context): String? {
         val src = fileSamples ?: return null
         val tailSamples = (sampleRate * 2.5f).toInt()
         val total = src.size + tailSamples
@@ -442,7 +443,8 @@ val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
             }
         }
     }
-fun generateDemoNaatPhrase(): FloatArray {
+
+    fun generateDemoNaatPhrase(): FloatArray {
         val len = sampleRate * 3
         val out = FloatArray(len)
         val notes = floatArrayOf(293.66f, 329.63f, 392.00f, 440.00f, 392.00f)
@@ -545,6 +547,7 @@ fun generateDemoNaatPhrase(): FloatArray {
         isEngineRunning = false
     }
 }
+
 class MainActivity : ComponentActivity() {
     private val dspEngine = DigitalDelayEngine()
 
@@ -624,7 +627,8 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             }
         }
     }
-LaunchedEffect(level, feedback, timeNorm, modeIdx, isBypassed, pingPong, holdLoop) {
+
+    LaunchedEffect(level, feedback, timeNorm, modeIdx, isBypassed, pingPong, holdLoop) {
         engine.echoLevel = level
         engine.feedback = feedback
         engine.delayMs = activeMs.toFloat()
@@ -768,7 +772,8 @@ LaunchedEffect(level, feedback, timeNorm, modeIdx, isBypassed, pingPong, holdLoo
                         }
                     )
                 }
-Spacer(Modifier.height(8.dp))
+
+                Spacer(Modifier.height(8.dp))
 
                 // Center 6-Mode Rotary Selector Dial matching Screenshot 2
                 Row(
@@ -979,7 +984,7 @@ Spacer(Modifier.height(8.dp))
                         }
                     }
 
-                    // FX Pill
+// FX Pill
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -1346,7 +1351,7 @@ Spacer(Modifier.height(8.dp))
                         }
                     }
 
-                    // ---------- TAB 3: 4 CUSTOM CHASSIS THEMES ----------
+// ---------- TAB 3: 4 CUSTOM CHASSIS THEMES ----------
                     3 -> {
                         DrawerHeader("Themes", "4 CUSTOM CHASSIS FINISHES") { activeTab = 0 }
                         Spacer(Modifier.height(14.dp))
@@ -1642,63 +1647,6 @@ fun StudioHardwareKnob(
                 fontSize = 13.sp,
                 modifier = Modifier
                     .clickable { if (!locked) onValueChange((clamped + 0.01f).coerceIn(0f, 1f)) }
-                    .padding(horizontal = 4.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun ModeTextPill(text: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        text = text,
-        color = if (selected) Color(0xFF38BDF8) else Color(0xFF9CA3AF),
-        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-        fontSize = 8.sp,
-        modifier = Modifier.clickable { onClick() }
-    )
-}
-
-@Composable
-fun BlueTactileBtn(label: String, textColor: Color = Color.White, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .width(44.dp)
-            .height(27.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(Brush.verticalGradient(listOf(Color(0xFF3568D4), Color(0xFF234BA8))))
-            .border(1.dp, Color(0xFF163172), RoundedCornerShape(7.dp))
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-    }
-}
-
-@Composable
-fun DrawerHeader(title: String, subtitle: String, onClose: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
-            Text(subtitle, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B), letterSpacing = 0.8.sp)
-        }
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.1f))
-                .clickable { onClose() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text("✕", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF334155))
-        }
-    }
-}
-// === END OF FILE ===onValueChange((clamped + 0.01f).coerceIn(0f, 1f)) }
                     .padding(horizontal = 4.dp)
             )
         }
