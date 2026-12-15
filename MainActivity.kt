@@ -222,7 +222,6 @@ class DigitalDelayEngine {
         isRunning = false
     }
 }
-
 class MainActivity : ComponentActivity() {
     private val dspEngine = DigitalDelayEngine()
 
@@ -378,7 +377,6 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                         }
                     )
                 }
-
                 Spacer(Modifier.height(12.dp))
 
                 Row(
@@ -452,195 +450,7 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                     }
                 }
             }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Digital Delay MAX",
-                    color = theme.accent,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            if (!micOn) {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context, Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) {
-                                    micOn = true
-                                    isBypassed = false
-                                    engine.start()
-                       }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF09090B))
-            .padding(10.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(32.dp))
-                .background(theme.chassisBg)
-                .border(3.dp, theme.chassisBorder, RoundedCornerShape(32.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(theme.deckBg)
-                    .padding(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("IN ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(if (isBypassed) Color(0xFF7F1D1D) else Color(0xFF22C55E))
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("CHECK", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text("OUT ●●●", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    ProRotaryKnob(
-                        label = if (urduMode) "گونج" else "E.LEVEL",
-                        value = level,
-                        knobColor = theme.knobColor,
-                        arcColor = Color(0xFF38BDF8),
-                        locked = isLocked,
-                        onValueChange = { level = it },
-                        onTapNumber = {
-                            if (!isLocked) {
-                                editingKnobLabel = "E.LEVEL"
-                                editingKnobText = String.format("%.1f", level * 10f)
-                            }
-                        }
-                    )
-                    ProRotaryKnob(
-                        label = if (urduMode) "تکرار" else "FEEDBACK",
-                        value = feedback,
-                        knobColor = theme.knobColor,
-                        arcColor = Color(0xFF34D399),
-                        locked = isLocked,
-                        onValueChange = { feedback = it },
-                        onTapNumber = {
-                            if (!isLocked) {
-                                editingKnobLabel = "FEEDBACK"
-                                editingKnobText = String.format("%.1f", feedback * 10f)
-                            }
-                        }
-                    )
-                    ProRotaryKnob(
-                        label = if (urduMode) "وقفہ" else "TIME",
-                        value = timeNorm,
-                        knobColor = theme.knobColor,
-                        arcColor = Color(0xFFFBBF24),
-                        locked = isLocked,
-                        onValueChange = { timeNorm = it },
-                        onTapNumber = {
-                            if (!isLocked) {
-                                editingKnobLabel = "TIME"
-                                editingKnobText = String.format("%.1f", timeNorm * 10f)
-                            }
-                        }
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("TAP: SET", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text("($bpm BPM)", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(62.dp)
-                                .clip(CircleShape)
-                                .background(theme.knobColor)
-                                .border(2.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .clickable { if (!isLocked) modeIdx = (modeIdx + 1) % DELAY_MODES.size },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(modeName, color = Color(0xFF0F172A), fontWeight = FontWeight.Black, fontSize = 11.sp)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text("${activeMs}ms", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("HOLD: LOOP", color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        Text(if (holdLoop) "HOLDING" else "READY", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TactilePillButton("TAP ($bpm)", theme.accent) {
-                        val now = System.currentTimeMillis()
-                        if (lastTapMs > 0 && (now - lastTapMs) in 50..2500) {
-                            val interval = (now - lastTapMs).toFloat().coerceIn(25f, maxMs)
-                            timeNorm = ((interval - 25f) / (maxMs - 25f)).coerceIn(0f, 1f)
-                        }
-                        lastTapMs = now
-                    }
-                    TactilePillButton(if (pingPong) "L ↔ R: ON" else "L ↔ R: OFF", theme.accent) {
-                        pingPong = !pingPong
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TactilePillButton(if (holdLoop) "LOOP: ON" else "LOOP", theme.accent) {
-                        holdLoop = !holdLoop
-                    }
-                    TactilePillButton("↻ RESET", theme.accent) {
-                        isLocked = false; holdLoop = false; pingPong = false
-                        modeIdx = 2; level = 0.50f; feedback = 0.45f; timeNorm = 0.50f
-                    }
-                    TactilePillButton(if (urduMode) "UR" else "EN", theme.accent) {
-                        urduMode = !urduMode
-                    }
-                }
-            }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Digital Delay MAX",
                     color = theme.accent,
@@ -774,7 +584,7 @@ fun DigitalDelayMaxScreen(engine: DigitalDelayEngine) {
                         }
                     }
                 },
-                confirmButton = {
+confirmButton = {
                     TextButton(onClick = { showPresets = false }) { Text("Close") }
                 }
             )
