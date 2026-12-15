@@ -256,19 +256,19 @@ class DigitalDelayEngine {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 ?.listFiles { f -> f.isFile && f.name.startsWith("DigitalDelayMAX_") && f.name.endsWith(".wav") }
                 ?.let { list.addAll(it) }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         try {
             context.getExternalFilesDir(null)
                 ?.listFiles { f -> f.isFile && f.name.startsWith("DigitalDelayMAX_") && f.name.endsWith(".wav") }
                 ?.forEach { priv -> if (list.none { it.name == priv.name }) list.add(priv) }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         return list.sortedByDescending { it.lastModified() }
     }
 
     @Suppress("DEPRECATION")
     fun applyBluetoothScoRouting(context: Context, enableBt: Boolean) {
         try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             if (enableBt) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val btDevice = am.availableCommunicationDevices.firstOrNull {
@@ -287,7 +287,45 @@ class DigitalDelayEngine {
                 am.isBluetoothScoOn = false
                 am.stopBluetoothSco()
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
+    }
+
+    private fun createSafeAudioTrack(minPlayBuf: Int): AudioTrack? {
+        val bufSize = minPlayBuf.coerceAtLeast(4096)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(sampleRate)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+
+        // Try low-latency mode first; fall back cleanly if device hardware rejects it
+        try {
+            val lowLat = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
+            if (lowLat.state == AudioTrack.STATE_INITIALIZED) return lowLat
+            lowLat.release()
+        } catch (_: Throwable) {}
+
+        return try {
+            val standard = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (standard.state == AudioTrack.STATE_INITIALIZED) standard else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -296,202 +334,205 @@ class DigitalDelayEngine {
         isEngineRunning = true
 
         thread(start = true, name = "Studio-DSP-Thread") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            try {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (_: Throwable) {}
 
-            val minRecBuf = AudioRecord.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-            )
-            val minPlayBuf = AudioTrack.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
-            )
+                val minRecBuf = AudioRecord.getMinBufferSize(
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(2048)
+                val minPlayBuf = AudioTrack.getMinBufferSize(
+                    sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
 
-            var recorder: AudioRecord? = null
+                var recorder: AudioRecord? = null
 
-            fun rebuildRecorder(useBt: Boolean): AudioRecord? {
-                val desiredSource = if (useBt) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
-                return try {
-                    AudioRecord(
-                        desiredSource,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minRecBuf.coerceAtLeast(1024)
-                    )
-                } catch (_: Exception) {
-                    null
+                fun rebuildRecorder(useBt: Boolean): AudioRecord? {
+                    val desiredSource = if (useBt) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                    return try {
+                        val rec = AudioRecord(
+                            desiredSource,
+                            sampleRate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            minRecBuf
+                        )
+                        if (rec.state == AudioRecord.STATE_INITIALIZED) rec else {
+                            rec.release()
+                            null
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
-            }
 
-            val player = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minPlayBuf.coerceAtLeast(2048))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                .build()
+                val player = createSafeAudioTrack(minPlayBuf)
+                if (player == null) {
+                    isEngineRunning = false
+                    return@thread
+                }
 
-            val frameSize = 256
-            val micBuf = ShortArray(frameSize)
-            val outBuf = ShortArray(frameSize * 2)
-            var recActive = false
-            var lastBtPref = btMicEnabled
-            player.play()
+                val frameSize = 256
+                val micBuf = ShortArray(frameSize)
+                val outBuf = ShortArray(frameSize * 2)
+                var recActive = false
+                var lastBtPref = btMicEnabled
+                player.play()
 
-            while (isEngineRunning) {
-                if (btMicEnabled != lastBtPref) {
-                    lastBtPref = btMicEnabled
-                    applyBluetoothScoRouting(context, btMicEnabled)
-                    if (recActive) {
-                        try { recorder?.stop() } catch (_: Exception) {}
+                while (isEngineRunning) {
+                    if (btMicEnabled != lastBtPref) {
+                        lastBtPref = btMicEnabled
+                        applyBluetoothScoRouting(context, btMicEnabled)
+                        if (recActive) {
+                            try { recorder?.stop() } catch (_: Throwable) {}
+                            recActive = false
+                        }
+                        try { recorder?.release() } catch (_: Throwable) {}
+                        recorder = null
+                    }
+
+                    if (micEnabled && !recActive) {
+                        if (recorder == null) recorder = rebuildRecorder(btMicEnabled)
+                        try {
+                            recorder?.startRecording()
+                            recActive = (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                        } catch (_: Throwable) {
+                            recActive = false
+                        }
+                    } else if (!micEnabled && recActive) {
+                        try { recorder?.stop() } catch (_: Throwable) {}
                         recActive = false
                     }
-                    try { recorder?.release() } catch (_: Exception) {}
-                    recorder = null
-                }
 
-                if (micEnabled && !recActive) {
-                    if (recorder == null) recorder = rebuildRecorder(btMicEnabled)
-                    try {
-                        recorder?.startRecording()
-                        recActive = true
-                    } catch (_: Exception) {}
-                } else if (!micEnabled && recActive) {
-                    try { recorder?.stop() } catch (_: Exception) {}
-                    recActive = false
-                }
-
-                val readCount = if (recActive && recorder != null) {
-                    recorder.read(micBuf, 0, frameSize).coerceAtLeast(0)
-                } else {
-                    frameSize
-                }
-
-                var inMax = 0f
-                var outMax = 0f
-                val activeFile = fileSamples
-                val micLinearGain = 10.0.pow(micBoostDb / 20.0).toFloat()
-                val outLinearGain = 10.0.pow(outputBoostDb / 20.0).toFloat()
-
-                for (i in 0 until readCount) {
-                    var dry = if (recActive && i < micBuf.size) ((micBuf[i] / 32768f) * micLinearGain) else 0f
-
-                    if (noiseGateEnabled && abs(dry) < 0.015f) {
-                        dry = 0f
+                    val readCount = if (recActive && recorder != null) {
+                        recorder.read(micBuf, 0, frameSize).coerceIn(0, frameSize)
+                    } else {
+                        frameSize
                     }
 
-                    if (isFilePlaying && activeFile != null && activeFile.isNotEmpty()) {
-                        if (filePositionSamples < activeFile.size) {
-                            dry += activeFile[filePositionSamples] * fileVolume
-                            filePositionSamples++
-                        } else if (fileLoop) {
-                            filePositionSamples = 0
+                    var inMax = 0f
+                    var outMax = 0f
+                    val activeFile = fileSamples
+                    val micLinearGain = 10.0.pow(micBoostDb / 20.0).toFloat()
+                    val outLinearGain = 10.0.pow(outputBoostDb / 20.0).toFloat()
+
+                    for (i in 0 until readCount) {
+                        var dry = if (recActive && i < micBuf.size) ((micBuf[i] / 32768f) * micLinearGain) else 0f
+
+                        if (noiseGateEnabled && abs(dry) < 0.015f) {
+                            dry = 0f
+                        }
+
+                        if (isFilePlaying && activeFile != null && activeFile.isNotEmpty()) {
+                            if (filePositionSamples < activeFile.size) {
+                                dry += activeFile[filePositionSamples] * fileVolume
+                                filePositionSamples++
+                            } else if (fileLoop) {
+                                filePositionSamples = 0
+                            } else {
+                                isFilePlaying = false
+                            }
+                        }
+
+                        for (b in 0..4) {
+                            dry = eqFilters[b].process(dry)
+                        }
+
+                        if (compressorEnabled) {
+                            dry = tanh(dry * 1.25f)
+                        }
+                        dry = dry.coerceIn(-1f, 1f)
+
+                        val absDry = abs(dry)
+                        if (absDry > inMax) inMax = absDry
+
+                        var modOffset = 0f
+                        if (modTone) {
+                            lfoPhase += 2.0 * Math.PI * 1.6 / sampleRate
+                            if (lfoPhase > 2.0 * Math.PI) lfoPhase -= 2.0 * Math.PI
+                            modOffset = (sin(lfoPhase) * 3.5).toFloat()
+                        }
+
+                        val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
+                            .toInt().coerceIn(1, maxDelaySamples - 1)
+
+                        var readIdx = writeIndex - delaySamples
+                        if (readIdx < 0) readIdx += maxDelaySamples
+
+                        var dL = bufferL[readIdx]
+                        var dR = bufferR[readIdx]
+
+                        if (analogTone) {
+                            lowPassL += 0.24f * (dL - lowPassL)
+                            lowPassR += 0.24f * (dR - lowPassR)
+                            dL = lowPassL
+                            dR = lowPassR
+                        }
+
+                        val fb = if (holdLoop) 0.97f else (feedback * 0.88f)
+                        if (pingPong) {
+                            bufferL[writeIndex] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
+                            bufferR[writeIndex] = (dL * fb).coerceIn(-0.98f, 0.98f)
                         } else {
-                            isFilePlaying = false
+                            val nextSample = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
+                            bufferL[writeIndex] = nextSample
+                            bufferR[writeIndex] = nextSample
+                        }
+
+                        writeIndex = (writeIndex + 1) % maxDelaySamples
+
+                        var outL = if (isBypassed) dry else (dry + dL * echoLevel)
+                        var outR = if (isBypassed) dry else (dry + dR * echoLevel)
+
+                        if (reverbEnabled && !isBypassed) {
+                            val r1 = revBuf1[revIdx1]
+                            val r2 = revBuf2[revIdx2]
+                            revBuf1[revIdx1] = (outL * 0.35f + r1 * 0.62f).coerceIn(-0.95f, 0.95f)
+                            revBuf2[revIdx2] = (outR * 0.35f + r2 * 0.60f).coerceIn(-0.95f, 0.95f)
+                            revIdx1 = (revIdx1 + 1) % revBuf1.size
+                            revIdx2 = (revIdx2 + 1) % revBuf2.size
+                            outL += (r1 + r2) * 0.22f
+                            outR += (r2 + r1) * 0.22f
+                        }
+
+                        outL = (outL * outLinearGain).coerceIn(-1f, 1f)
+                        outR = (outR * outLinearGain).coerceIn(-1f, 1f)
+
+                        val absOut = max(abs(outL), abs(outR))
+                        if (absOut > outMax) outMax = absOut
+
+                        val sL = (outL * 32767f).toInt().toShort()
+                        val sR = (outR * 32767f).toInt().toShort()
+                        outBuf[i * 2] = sL
+                        outBuf[i * 2 + 1] = sR
+
+                        if (isRecordingWav) {
+                            recStream?.write(sL.toInt() and 0xFF)
+                            recStream?.write((sL.toInt() shr 8) and 0xFF)
+                            recStream?.write(sR.toInt() and 0xFF)
+                            recStream?.write((sR.toInt() shr 8) and 0xFF)
                         }
                     }
 
-                    for (b in 0..4) {
-                        dry = eqFilters[b].process(dry)
-                    }
-
-                    if (compressorEnabled) {
-                        dry = tanh(dry * 1.25f)
-                    }
-                    dry = dry.coerceIn(-1f, 1f)
-
-                    val absDry = abs(dry)
-                    if (absDry > inMax) inMax = absDry
-
-                    var modOffset = 0f
-                    if (modTone) {
-                        lfoPhase += 2.0 * Math.PI * 1.6 / sampleRate
-                        if (lfoPhase > 2.0 * Math.PI) lfoPhase -= 2.0 * Math.PI
-                        modOffset = (sin(lfoPhase) * 3.5).toFloat()
-                    }
-
-                    val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
-                        .toInt().coerceIn(1, maxDelaySamples - 1)
-
-                    var readIdx = writeIndex - delaySamples
-                    if (readIdx < 0) readIdx += maxDelaySamples
-
-                    var dL = bufferL[readIdx]
-                    var dR = bufferR[readIdx]
-
-                    if (analogTone) {
-                        lowPassL += 0.24f * (dL - lowPassL)
-                        lowPassR += 0.24f * (dR - lowPassR)
-                        dL = lowPassL
-                        dR = lowPassR
-                    }
-
-                    val fb = if (holdLoop) 0.97f else (feedback * 0.88f)
-                    if (pingPong) {
-                        bufferL[writeIndex] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
-                        bufferR[writeIndex] = (dL * fb).coerceIn(-0.98f, 0.98f)
+                    inputPeak = inMax
+                    outputPeak = outMax
+                    if (readCount > 0) {
+                        player.write(outBuf, 0, readCount * 2)
                     } else {
-                        val nextSample = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
-                        bufferL[writeIndex] = nextSample
-                        bufferR[writeIndex] = nextSample
-                    }
-
-                    writeIndex = (writeIndex + 1) % maxDelaySamples
-
-                    var outL = if (isBypassed) dry else (dry + dL * echoLevel)
-                    var outR = if (isBypassed) dry else (dry + dR * echoLevel)
-
-                    if (reverbEnabled && !isBypassed) {
-                        val r1 = revBuf1[revIdx1]
-                        val r2 = revBuf2[revIdx2]
-                        revBuf1[revIdx1] = (outL * 0.35f + r1 * 0.62f).coerceIn(-0.95f, 0.95f)
-                        revBuf2[revIdx2] = (outR * 0.35f + r2 * 0.60f).coerceIn(-0.95f, 0.95f)
-                        revIdx1 = (revIdx1 + 1) % revBuf1.size
-                        revIdx2 = (revIdx2 + 1) % revBuf2.size
-                        outL += (r1 + r2) * 0.22f
-                        outR += (r2 + r1) * 0.22f
-                    }
-
-                    outL = (outL * outLinearGain).coerceIn(-1f, 1f)
-                    outR = (outR * outLinearGain).coerceIn(-1f, 1f)
-
-                    val absOut = max(abs(outL), abs(outR))
-                    if (absOut > outMax) outMax = absOut
-
-                    val sL = (outL * 32767f).toInt().toShort()
-                    val sR = (outR * 32767f).toInt().toShort()
-                    outBuf[i * 2] = sL
-                    outBuf[i * 2 + 1] = sR
-
-                    if (isRecordingWav) {
-                        recStream?.write(sL.toInt() and 0xFF)
-                        recStream?.write((sL.toInt() shr 8) and 0xFF)
-                        recStream?.write(sR.toInt() and 0xFF)
-                        recStream?.write((sR.toInt() shr 8) and 0xFF)
+                        Thread.sleep(5)
                     }
                 }
 
-                inputPeak = inMax
-                outputPeak = outMax
-                player.write(outBuf, 0, readCount * 2)
+                try {
+                    if (recActive) recorder?.stop()
+                    recorder?.release()
+                    player.stop()
+                    player.release()
+                } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                isEngineRunning = false
             }
-
-            try {
-                if (recActive) recorder?.stop()
-                recorder?.release()
-                player.stop()
-                player.release()
-            } catch (_: Exception) {}
         }
     }
 
@@ -563,7 +604,7 @@ class DigitalDelayEngine {
                 fos.write(pcmData)
             }
             outFile.absolutePath
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             try {
                 val fallback = File(context.getExternalFilesDir(null), fileName)
                 FileOutputStream(fallback).use { fos ->
@@ -585,7 +626,7 @@ class DigitalDelayEngine {
                     fos.write(pcmData)
                 }
                 fallback.absolutePath
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
             }
         }
@@ -685,7 +726,7 @@ class DigitalDelayEngine {
                     rawFloats[srcPos]
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -703,9 +744,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         try {
             StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
+
+        var startupError by mutableStateOf<String?>(null)
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (thread.name == "main") {
+                startupError = "${throwable.javaClass.simpleName}: ${throwable.message}"
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
         setContent {
-            DigitalDelayMaxCloneApp(dspEngine)
+            if (startupError != null) {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0xFF111827)).padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Startup Notice:\n$startupError",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                DigitalDelayMaxCloneApp(dspEngine)
+            }
         }
     }
 
@@ -755,7 +819,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var trackVol by remember { mutableFloatStateOf(1.0f) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
     var timeDisplayStr by remember { mutableStateOf("00:00 / 00:00") }
-    var savedRecordings by remember { mutableStateOf(engine.listSavedWavFiles(context)) }
+    var savedRecordings by remember { mutableStateOf<List<File>>(emptyList()) }
 
     var presetQuery by remember { mutableStateOf("") }
     var presetCategory by remember { mutableStateOf("All") }
@@ -776,6 +840,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
 
     LaunchedEffect(Unit) {
         engine.ensureStarted(context)
+        savedRecordings = engine.listSavedWavFiles(context)
         while (true) {
             kotlinx.coroutines.delay(50)
             inPeakUi = engine.inputPeak
@@ -812,6 +877,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            engine.ensureStarted(context)
             micOn = true
             engine.micEnabled = true
             isBypassed = false
@@ -825,6 +891,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
+            engine.ensureStarted(context)
             loadedFileName = "Decoding audio..."
             thread {
                 val decoded = engine.decodeAudioUri(context, uri)
@@ -1042,6 +1109,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                             textColor = if (isRecording) Color.White else Color(0xFFFB7185)
                         ) {
                             if (!isRecording) {
+                                engine.ensureStarted(context)
                                 engine.startRecording()
                                 isRecording = true
                                 Toast.makeText(context, "🔴 Recording Live Output...", Toast.LENGTH_SHORT).show()
@@ -1130,6 +1198,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                         context, Manifest.permission.RECORD_AUDIO
                                     ) == PackageManager.PERMISSION_GRANTED
                                     if (granted) {
+                                        engine.ensureStarted(context)
                                         micOn = true
                                         engine.micEnabled = true
                                         isBypassed = false
@@ -1230,6 +1299,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                 context, Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
                             if (granted) {
+                                engine.ensureStarted(context)
                                 micOn = true
                                 engine.micEnabled = true
                                 isBypassed = false
@@ -1353,6 +1423,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                         if (engine.fileSamples == null) {
                                             Toast.makeText(context, "Load a file or tap Load Demo first", Toast.LENGTH_SHORT).show()
                                         } else {
+                                            engine.ensureStarted(context)
                                             engine.isFilePlaying = !engine.isFilePlaying
                                             isBypassed = false
                                         }
@@ -1366,6 +1437,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
 
                                 Button(
                                     onClick = {
+                                        engine.ensureStarted(context)
                                         engine.fileSamples = engine.generateDemoNaatPhrase()
                                         engine.filePositionSamples = 0
                                         loadedFileName = "Demo_Naat_Vocal_Phrase.wav"
@@ -1506,7 +1578,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                                         }
                                                         context.startActivity(intent)
-                                                    } catch (_: Exception) {
+                                                    } catch (_: Throwable) {
                                                         Toast.makeText(context, "Open Files → Downloads folder", Toast.LENGTH_LONG).show()
                                                     }
                                                 }
@@ -1547,6 +1619,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                         .clip(RoundedCornerShape(7.dp))
                                                         .background(Color(0xFF059669))
                                                         .clickable {
+                                                            engine.ensureStarted(context)
                                                             thread {
                                                                 val decoded = engine.decodeAudioUri(context, Uri.fromFile(file))
                                                                 if (decoded != null) {
@@ -1574,7 +1647,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                                 }
                                                                 context.startActivity(Intent.createChooser(shareIntent, "Share WAV Recording"))
-                                                            } catch (_: Exception) {
+                                                            } catch (_: Throwable) {
                                                                 Toast.makeText(context, "Saved at: ${file.absolutePath}", Toast.LENGTH_LONG).show()
                                                             }
                                                         }
