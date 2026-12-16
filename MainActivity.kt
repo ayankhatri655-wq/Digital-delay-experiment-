@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Process
 import android.os.StrictMode
+import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -302,7 +304,6 @@ class DigitalDelayEngine {
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .build()
 
-        // Try low-latency mode first; fall back cleanly if device hardware rejects it
         try {
             val lowLat = AudioTrack.Builder()
                 .setAudioAttributes(attrs)
@@ -647,10 +648,126 @@ class DigitalDelayEngine {
         return out
     }
 
+    fun getDisplayName(context: Context, uri: Uri): String {
+        try {
+            if (uri.scheme == "content") {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val name = cursor.getString(0)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "Audio_Track.mp3"
+    }
+
+    private fun resampleTo48k(mono: FloatArray, srcRate: Int): FloatArray {
+        if (mono.isEmpty() || srcRate <= 0 || srcRate == sampleRate) return mono
+        val ratio = srcRate.toDouble() / sampleRate.toDouble()
+        val outLen = (mono.size / ratio).toInt().coerceAtLeast(1)
+        return FloatArray(outLen) { idx ->
+            val pos = idx * ratio
+            val i0 = pos.toInt().coerceIn(0, mono.size - 1)
+            val i1 = (i0 + 1).coerceIn(0, mono.size - 1)
+            val frac = (pos - i0).toFloat()
+            mono[i0] * (1f - frac) + mono[i1] * frac
+        }
+    }
+
+    private fun parseWavDirectly(bytes: ByteArray): FloatArray? {
+        if (bytes.size < 44) return null
+        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+            bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()) return null
+
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 12
+        var audioFormat = 1
+        var channels = 1
+        var srcRate = 48000
+        var bitsPerSample = 16
+        var dataOffset = -1
+        var dataSize = 0
+
+        while (pos + 8 <= bytes.size) {
+            val id = String(bytes, pos, 4, Charsets.US_ASCII)
+            val chunkSize = bb.getInt(pos + 4)
+            if (chunkSize < 0) break
+            if (id == "fmt " && pos + 24 <= bytes.size) {
+                audioFormat = bb.getShort(pos + 8).toInt() and 0xFFFF
+                channels = (bb.getShort(pos + 10).toInt() and 0xFFFF).coerceAtLeast(1)
+                srcRate = bb.getInt(pos + 12).coerceAtLeast(8000)
+                bitsPerSample = (bb.getShort(pos + 22).toInt() and 0xFFFF).coerceAtLeast(8)
+            } else if (id == "data") {
+                dataOffset = pos + 8
+                dataSize = chunkSize.coerceAtMost(bytes.size - dataOffset)
+                break
+            }
+            pos += 8 + chunkSize + (chunkSize and 1)
+        }
+
+        if (dataOffset < 0 || dataSize <= 0) return null
+        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
+        val frameBytes = bytesPerSample * channels
+        val totalFrames = dataSize / frameBytes
+        if (totalFrames <= 0) return null
+
+        val mono = FloatArray(totalFrames)
+        for (f in 0 until totalFrames) {
+            var sum = 0f
+            val base = dataOffset + f * frameBytes
+            for (c in 0 until channels) {
+                val off = base + c * bytesPerSample
+                val sample = when {
+                    audioFormat == 3 && bitsPerSample == 32 && off + 4 <= bytes.size ->
+                        bb.getFloat(off)
+                    bitsPerSample == 16 && off + 2 <= bytes.size ->
+                        bb.getShort(off) / 32768f
+                    bitsPerSample == 24 && off + 3 <= bytes.size -> {
+                        val b0 = bytes[off].toInt() and 0xFF
+                        val b1 = bytes[off + 1].toInt() and 0xFF
+                        val b2 = bytes[off + 2].toInt()
+                        ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+                    }
+                    bitsPerSample == 32 && off + 4 <= bytes.size ->
+                        bb.getInt(off) / 2147483648f
+                    bitsPerSample == 8 && off < bytes.size ->
+                        ((bytes[off].toInt() and 0xFF) - 128) / 128f
+                    else -> 0f
+                }
+                sum += sample
+            }
+            mono[f] = (sum / channels).coerceIn(-1f, 1f)
+        }
+        return resampleTo48k(mono, srcRate)
+    }
+
     fun decodeAudioUri(context: Context, uri: Uri): FloatArray? {
-        return try {
+        var tempFile: File? = null
+        try {
+            // Copy URI stream into local cache first so MediaExtractor works reliably with MP3/M4A/OGG/FLAC/WAV from any file picker
+            val cacheCopy = File(context.cacheDir, "import_track_${System.currentTimeMillis()}.tmp")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(cacheCopy).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!cacheCopy.exists() || cacheCopy.length() == 0L) return null
+            tempFile = cacheCopy
+
+            // Fast path for PCM/Float/24-bit WAV files
+            val headerBytes = ByteArray(12)
+            FileInputStream(cacheCopy).use { it.read(headerBytes) }
+            if (headerBytes[0] == 'R'.code.toByte() && headerBytes[1] == 'I'.code.toByte() &&
+                headerBytes[2] == 'F'.code.toByte() && headerBytes[3] == 'F'.code.toByte()) {
+                val parsedWav = parseWavDirectly(cacheCopy.readBytes())
+                if (parsedWav != null && parsedWav.isNotEmpty()) return parsedWav
+            }
+
+            // Universal MediaExtractor + MediaCodec path for MP3, AAC, M4A, OGG, Opus, FLAC, 3GP
             val extractor = MediaExtractor()
-            extractor.setDataSource(context, uri, null)
+            extractor.setDataSource(cacheCopy.absolutePath)
+
             var trackIndex = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -662,72 +779,109 @@ class DigitalDelayEngine {
                     break
                 }
             }
-            if (trackIndex < 0 || format == null) return null
+            if (trackIndex < 0 || format == null) {
+                extractor.release()
+                return null
+            }
+
             extractor.selectTrack(trackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
-            val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: "audio/mpeg"
+            var srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             val codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val rawFloats = ArrayList<Float>(srcRate * 10)
+            val rawFloats = ArrayList<Float>(srcRate * 8)
             val info = MediaCodec.BufferInfo()
             var sawInputEOS = false
             var sawOutputEOS = false
+            var safetyCycles = 0
 
-            while (!sawOutputEOS) {
+            while (!sawOutputEOS && safetyCycles < 400000) {
+                safetyCycles++
                 if (!sawInputEOS) {
-                    val inIdx = codec.dequeueInputBuffer(5000)
+                    val inIdx = codec.dequeueInputBuffer(10000)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(inBuf, 0)
-                        if (sampleSize < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            sawInputEOS = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 5000)
-                if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)!!
-                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                    val shortCount = info.size / 2
-                    var i = 0
-                    while (i < shortCount) {
-                        var sum = 0f
-                        for (c in 0 until channels) {
-                            if (i + c < shortCount) {
-                                sum += outBuf.getShort((i + c) * 2) / 32768f
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEOS = true
+                            } else {
+                                val pts = extractor.sampleTime.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                extractor.advance()
                             }
                         }
-                        rawFloats.add(sum / channels)
-                        i += channels
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(info, 10000)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                } else if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
+
+                        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                            val floatCount = info.size / 4
+                            var i = 0
+                            while (i < floatCount) {
+                                var sum = 0f
+                                for (c in 0 until channels) {
+                                    if (i + c < floatCount) sum += outBuf.getFloat()
+                                }
+                                rawFloats.add((sum / channels).coerceIn(-1f, 1f))
+                                i += channels
+                            }
+                        } else {
+                            val shortCount = info.size / 2
+                            var i = 0
+                            while (i < shortCount) {
+                                var sum = 0f
+                                for (c in 0 until channels) {
+                                    if (i + c < shortCount) sum += outBuf.getShort() / 32768f
+                                }
+                                rawFloats.add((sum / channels).coerceIn(-1f, 1f))
+                                i += channels
+                            }
+                        }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOutputEOS = true
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        sawOutputEOS = true
+                    }
                 }
             }
-            codec.stop()
-            codec.release()
-            extractor.release()
 
-            if (srcRate == sampleRate) {
-                rawFloats.toFloatArray()
-            } else {
-                val ratio = srcRate.toDouble() / sampleRate.toDouble()
-                val outLen = (rawFloats.size / ratio).toInt()
-                FloatArray(outLen) { idx ->
-                    val srcPos = (idx * ratio).toInt().coerceIn(0, rawFloats.size - 1)
-                    rawFloats[srcPos]
-                }
-            }
+            try {
+                codec.stop()
+                codec.release()
+                extractor.release()
+            } catch (_: Throwable) {}
+
+            if (rawFloats.isEmpty()) return null
+            return resampleTo48k(rawFloats.toFloatArray(), srcRate)
         } catch (_: Throwable) {
-            null
+            return null
+        } finally {
+            try { tempFile?.delete() } catch (_: Throwable) {}
         }
     }
 
@@ -888,20 +1042,25 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             engine.ensureStarted(context)
-            loadedFileName = "Decoding audio..."
+            val displayName = engine.getDisplayName(context, uri)
+            loadedFileName = "Decoding $displayName..."
             thread {
                 val decoded = engine.decodeAudioUri(context, uri)
-                if (decoded != null) {
-                    engine.fileSamples = decoded
-                    engine.filePositionSamples = 0
-                    loadedFileName = uri.lastPathSegment ?: "Loaded_Audio_Track.wav"
-                    isBypassed = false
-                } else {
-                    loadedFileName = "Could not decode file"
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (decoded != null && decoded.isNotEmpty()) {
+                        engine.fileSamples = decoded
+                        engine.filePositionSamples = 0
+                        loadedFileName = displayName
+                        isBypassed = false
+                        Toast.makeText(context, "✅ Loaded: $displayName", Toast.LENGTH_SHORT).show()
+                    } else {
+                        loadedFileName = "Unsupported or empty audio file"
+                        Toast.makeText(context, "⚠️ Could not decode $displayName", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -1388,7 +1547,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             ) {
                 when (activeTab) {
                     1 -> {
-                        DrawerHeader("File echo", "DIGITAL AUDIO DECK & WAV RECORDINGS") { activeTab = 0 }
+                        DrawerHeader("File echo", "MP3, WAV, M4A, OGG & FLAC DECK") { activeTab = 0 }
                         Spacer(Modifier.height(8.dp))
 
                         Column(
@@ -1398,12 +1557,12 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = { audioPickerLauncher.launch("audio/*") },
+                                onClick = { audioPickerLauncher.launch(arrayOf("audio/*", "*/*")) },
                                 modifier = Modifier.fillMaxWidth().height(44.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2554C7))
                             ) {
-                                Text("📄 Choose Audio File", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("📄 Choose Audio File (MP3 / WAV / M4A)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
 
                             Box(
@@ -1622,12 +1781,14 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                             engine.ensureStarted(context)
                                                             thread {
                                                                 val decoded = engine.decodeAudioUri(context, Uri.fromFile(file))
-                                                                if (decoded != null) {
-                                                                    engine.fileSamples = decoded
-                                                                    engine.filePositionSamples = 0
-                                                                    engine.isFilePlaying = true
-                                                                    loadedFileName = file.name
-                                                                    isBypassed = false
+                                                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                                    if (decoded != null) {
+                                                                        engine.fileSamples = decoded
+                                                                        engine.filePositionSamples = 0
+                                                                        engine.isFilePlaying = true
+                                                                        loadedFileName = file.name
+                                                                        isBypassed = false
+                                                                    }
                                                                 }
                                                             }
                                                         }
