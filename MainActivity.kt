@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -219,10 +220,20 @@ class DigitalDelayEngine {
     private var lowPassR = 0f
     private var lfoPhase = 0.0
 
-    private val revBuf1 = FloatArray(1687)
-    private val revBuf2 = FloatArray(2053)
-    private var revIdx1 = 0
-    private var revIdx2 = 0
+    private val revComb1 = FloatArray(1557)
+    private val revComb2 = FloatArray(1617)
+    private val revComb3 = FloatArray(1491)
+    private val revComb4 = FloatArray(1422)
+    private var revCombIdx1 = 0
+    private var revCombIdx2 = 0
+    private var revCombIdx3 = 0
+    private var revCombIdx4 = 0
+    private val revAp1 = FloatArray(225)
+    private val revAp2 = FloatArray(556)
+    private var revApIdx1 = 0
+    private var revApIdx2 = 0
+    private var revDampL = 0f
+    private var revDampR = 0f
 
     val eqGains = floatArrayOf(0f, -1f, 2f, 3f, 2f)
     private val eqFreqs = floatArrayOf(80f, 250f, 1000f, 4000f, 10000f)
@@ -230,7 +241,9 @@ class DigitalDelayEngine {
         BiquadFilter().apply { configurePeaking(48000f, eqFreqs[idx], 1.1f, eqGains[idx]) }
     }
 
-    private var recStream: ByteArrayOutputStream? = null
+    private var recTempFile: File? = null
+    private var recBufferedStream: BufferedOutputStream? = null
+    private var recDataBytes: Long = 0L
 
     fun setEqBand(band: Int, gainDb: Float) {
         if (band in 0..4) {
@@ -239,17 +252,43 @@ class DigitalDelayEngine {
         }
     }
 
-    fun startRecording() {
-        recStream = ByteArrayOutputStream()
-        isRecordingWav = true
+    fun startRecording(context: Context? = null) {
+        try {
+            val baseDir = context?.cacheDir ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val tmp = File(baseDir, "live_rec_${System.currentTimeMillis()}.pcm")
+            recTempFile = tmp
+            recBufferedStream = BufferedOutputStream(FileOutputStream(tmp), 16384)
+            recDataBytes = 0L
+            isRecordingWav = true
+        } catch (_: Throwable) {
+            recTempFile = null
+            recBufferedStream = null
+            isRecordingWav = false
+        }
     }
 
     fun stopAndSaveRecording(context: Context): String? {
         isRecordingWav = false
-        val pcmBytes = recStream?.toByteArray() ?: return null
-        recStream = null
-        if (pcmBytes.isEmpty()) return null
-        return writeWavToDownloads(context, "DigitalDelayMAX_Live_${System.currentTimeMillis()}.wav", pcmBytes)
+        val stream = recBufferedStream
+        val tmp = recTempFile
+        recBufferedStream = null
+        recTempFile = null
+        try {
+            stream?.flush()
+            stream?.close()
+        } catch (_: Throwable) {}
+        if (tmp == null || !tmp.exists() || recDataBytes <= 0L) {
+            try { tmp?.delete() } catch (_: Throwable) {}
+            return null
+        }
+        val savedPath = writeWavFileFromPcmFile(
+            context,
+            "DigitalDelayMAX_Live_${System.currentTimeMillis()}.wav",
+            tmp,
+            recDataBytes.toInt().coerceAtLeast(0)
+        )
+        try { tmp.delete() } catch (_: Throwable) {}
+        return savedPath
     }
 
     fun listSavedWavFiles(context: Context): List<File> {
@@ -455,14 +494,18 @@ class DigitalDelayEngine {
                             modOffset = (sin(lfoPhase) * 3.5).toFloat()
                         }
 
-                        val delaySamples = (((delayMs + modOffset) / 1000f) * sampleRate)
-                            .toInt().coerceIn(1, maxDelaySamples - 1)
+                        val delaySamplesF = (((delayMs + modOffset) / 1000f) * sampleRate)
+                            .coerceIn(1f, (maxDelaySamples - 2).toFloat())
+                        val delayInt = delaySamplesF.toInt()
+                        val frac = delaySamplesF - delayInt
 
-                        var readIdx = writeIndex - delaySamples
-                        if (readIdx < 0) readIdx += maxDelaySamples
+                        var readIdx0 = writeIndex - delayInt
+                        if (readIdx0 < 0) readIdx0 += maxDelaySamples
+                        var readIdx1 = readIdx0 - 1
+                        if (readIdx1 < 0) readIdx1 += maxDelaySamples
 
-                        var dL = bufferL[readIdx]
-                        var dR = bufferR[readIdx]
+                        var dL = bufferL[readIdx0] * (1f - frac) + bufferL[readIdx1] * frac
+                        var dR = bufferR[readIdx0] * (1f - frac) + bufferR[readIdx1] * frac
 
                         if (analogTone) {
                             lowPassL += 0.24f * (dL - lowPassL)
@@ -487,14 +530,38 @@ class DigitalDelayEngine {
                         var outR = if (isBypassed) dry else (dry + dR * echoLevel)
 
                         if (reverbEnabled && !isBypassed) {
-                            val r1 = revBuf1[revIdx1]
-                            val r2 = revBuf2[revIdx2]
-                            revBuf1[revIdx1] = (outL * 0.35f + r1 * 0.62f).coerceIn(-0.95f, 0.95f)
-                            revBuf2[revIdx2] = (outR * 0.35f + r2 * 0.60f).coerceIn(-0.95f, 0.95f)
-                            revIdx1 = (revIdx1 + 1) % revBuf1.size
-                            revIdx2 = (revIdx2 + 1) % revBuf2.size
-                            outL += (r1 + r2) * 0.22f
-                            outR += (r2 + r1) * 0.22f
+                            val revIn = (outL + outR) * 0.25f
+                            val c1 = revComb1[revCombIdx1]
+                            val c2 = revComb2[revCombIdx2]
+                            val c3 = revComb3[revCombIdx3]
+                            val c4 = revComb4[revCombIdx4]
+                            revDampL += 0.35f * ((c1 + c2) * 0.5f - revDampL)
+                            revDampR += 0.35f * ((c3 + c4) * 0.5f - revDampR)
+                            revComb1[revCombIdx1] = (revIn + c1 * 0.78f).coerceIn(-0.95f, 0.95f)
+                            revComb2[revCombIdx2] = (revIn + c2 * 0.76f).coerceIn(-0.95f, 0.95f)
+                            revComb3[revCombIdx3] = (revIn + c3 * 0.74f).coerceIn(-0.95f, 0.95f)
+                            revComb4[revCombIdx4] = (revIn + c4 * 0.72f).coerceIn(-0.95f, 0.95f)
+                            revCombIdx1 = (revCombIdx1 + 1) % revComb1.size
+                            revCombIdx2 = (revCombIdx2 + 1) % revComb2.size
+                            revCombIdx3 = (revCombIdx3 + 1) % revComb3.size
+                            revCombIdx4 = (revCombIdx4 + 1) % revComb4.size
+
+                            val combMixL = (c1 + c2 + revDampL) * 0.22f
+                            val combMixR = (c3 + c4 + revDampR) * 0.22f
+                            val ap1Out = revAp1[revApIdx1]
+                            val ap1In = combMixL + ap1Out * 0.5f
+                            revAp1[revApIdx1] = ap1In.coerceIn(-0.95f, 0.95f)
+                            val diffusedL = ap1Out - ap1In * 0.5f
+                            revApIdx1 = (revApIdx1 + 1) % revAp1.size
+
+                            val ap2Out = revAp2[revApIdx2]
+                            val ap2In = combMixR + ap2Out * 0.5f
+                            revAp2[revApIdx2] = ap2In.coerceIn(-0.95f, 0.95f)
+                            val diffusedR = ap2Out - ap2In * 0.5f
+                            revApIdx2 = (revApIdx2 + 1) % revAp2.size
+
+                            outL += diffusedL * 0.32f
+                            outR += diffusedR * 0.32f
                         }
 
                         outL = (outL * outLinearGain).coerceIn(-1f, 1f)
@@ -509,10 +576,13 @@ class DigitalDelayEngine {
                         outBuf[i * 2 + 1] = sR
 
                         if (isRecordingWav) {
-                            recStream?.write(sL.toInt() and 0xFF)
-                            recStream?.write((sL.toInt() shr 8) and 0xFF)
-                            recStream?.write(sR.toInt() and 0xFF)
-                            recStream?.write((sR.toInt() shr 8) and 0xFF)
+                            recBufferedStream?.let { bs ->
+                                bs.write(sL.toInt() and 0xFF)
+                                bs.write((sL.toInt() shr 8) and 0xFF)
+                                bs.write(sR.toInt() and 0xFF)
+                                bs.write((sR.toInt() shr 8) and 0xFF)
+                                recDataBytes += 4L
+                            }
                         }
                     }
 
@@ -537,7 +607,7 @@ class DigitalDelayEngine {
         }
     }
 
-    fun renderFileWithEchoToWav(context: Context): String? {
+    fun renderFileWithEchoToWav(context: Context, onProgress: (Float) -> Unit = {}): String? {
         val src = fileSamples ?: return null
         val tailSamples = (sampleRate * 2.5f).toInt()
         val total = src.size + tailSamples
@@ -548,7 +618,9 @@ class DigitalDelayEngine {
         val delaySamp = ((delayMs / 1000f) * sampleRate).toInt().coerceIn(1, maxDelaySamples - 1)
         val fb = feedback * 0.88f
         val pcmOut = ByteArray(total * 4)
+        val stepNotify = (total / 40).coerceAtLeast(1024)
 
+        onProgress(0f)
         for (i in 0 until total) {
             val dry = if (i < src.size) src[i] * fileVolume else 0f
             var rIdx = wIdx - delaySamp
@@ -577,31 +649,63 @@ class DigitalDelayEngine {
             pcmOut[off + 1] = ((sL.toInt() shr 8) and 0xFF).toByte()
             pcmOut[off + 2] = (sR.toInt() and 0xFF).toByte()
             pcmOut[off + 3] = ((sR.toInt() shr 8) and 0xFF).toByte()
+            if (i % stepNotify == 0) {
+                onProgress((i.toFloat() / total.toFloat()) * 0.95f)
+            }
         }
-        return writeWavToDownloads(context, "DigitalDelayMAX_Echo_${System.currentTimeMillis()}.wav", pcmOut)
+        val path = writeWavToDownloads(context, "DigitalDelayMAX_Echo_${System.currentTimeMillis()}.wav", pcmOut)
+        onProgress(1f)
+        return path
+    }
+
+    private fun buildWavHeader(pcmByteSize: Int): ByteArray {
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray())
+        header.putInt(36 + pcmByteSize)
+        header.put("WAVE".toByteArray())
+        header.put("fmt ".toByteArray())
+        header.putInt(16)
+        header.putShort(1)
+        header.putShort(2)
+        header.putInt(sampleRate)
+        header.putInt(sampleRate * 4)
+        header.putShort(4)
+        header.putShort(16)
+        header.put("data".toByteArray())
+        header.putInt(pcmByteSize)
+        return header.array()
+    }
+
+    private fun writeWavFileFromPcmFile(context: Context, fileName: String, pcmFile: File, pcmByteSize: Int): String? {
+        val header = buildWavHeader(pcmByteSize)
+        fun copyInto(target: File): String? {
+            FileOutputStream(target).use { fos ->
+                fos.write(header)
+                FileInputStream(pcmFile).use { fis -> fis.copyTo(fos, 32768) }
+            }
+            return target.absolutePath
+        }
+        return try {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists()) dir.mkdirs()
+            copyInto(File(dir, fileName))
+        } catch (_: Throwable) {
+            try {
+                copyInto(File(context.getExternalFilesDir(null), fileName))
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     private fun writeWavToDownloads(context: Context, fileName: String, pcmData: ByteArray): String? {
+        val header = buildWavHeader(pcmData.size)
         return try {
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, fileName)
             FileOutputStream(outFile).use { fos ->
-                val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-                header.put("RIFF".toByteArray())
-                header.putInt(36 + pcmData.size)
-                header.put("WAVE".toByteArray())
-                header.put("fmt ".toByteArray())
-                header.putInt(16)
-                header.putShort(1)
-                header.putShort(2)
-                header.putInt(sampleRate)
-                header.putInt(sampleRate * 4)
-                header.putShort(4)
-                header.putShort(16)
-                header.put("data".toByteArray())
-                header.putInt(pcmData.size)
-                fos.write(header.array())
+                fos.write(header)
                 fos.write(pcmData)
             }
             outFile.absolutePath
@@ -609,21 +713,7 @@ class DigitalDelayEngine {
             try {
                 val fallback = File(context.getExternalFilesDir(null), fileName)
                 FileOutputStream(fallback).use { fos ->
-                    val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-                    header.put("RIFF".toByteArray())
-                    header.putInt(36 + pcmData.size)
-                    header.put("WAVE".toByteArray())
-                    header.put("fmt ".toByteArray())
-                    header.putInt(16)
-                    header.putShort(1)
-                    header.putShort(2)
-                    header.putInt(sampleRate)
-                    header.putInt(sampleRate * 4)
-                    header.putShort(4)
-                    header.putShort(16)
-                    header.put("data".toByteArray())
-                    header.putInt(pcmData.size)
-                    fos.write(header.array())
+                    fos.write(header)
                     fos.write(pcmData)
                 }
                 fallback.absolutePath
@@ -662,20 +752,27 @@ class DigitalDelayEngine {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "Audio_Track.mp3"
     }
 
-    private fun resampleTo48k(mono: FloatArray, srcRate: Int): FloatArray {
-        if (mono.isEmpty() || srcRate <= 0 || srcRate == sampleRate) return mono
+    private fun resampleTo48k(mono: FloatArray, srcRate: Int, onProgress: (Float) -> Unit = {}): FloatArray {
+        if (mono.isEmpty() || srcRate <= 0 || srcRate == sampleRate) {
+            onProgress(1f)
+            return mono
+        }
         val ratio = srcRate.toDouble() / sampleRate.toDouble()
         val outLen = (mono.size / ratio).toInt().coerceAtLeast(1)
+        val stepNotify = (outLen / 15).coerceAtLeast(2048)
         return FloatArray(outLen) { idx ->
             val pos = idx * ratio
             val i0 = pos.toInt().coerceIn(0, mono.size - 1)
             val i1 = (i0 + 1).coerceIn(0, mono.size - 1)
             val frac = (pos - i0).toFloat()
+            if (idx % stepNotify == 0) {
+                onProgress(idx.toFloat() / outLen.toFloat())
+            }
             mono[i0] * (1f - frac) + mono[i1] * frac
-        }
+        }.also { onProgress(1f) }
     }
 
-    private fun parseWavDirectly(bytes: ByteArray): FloatArray? {
+    private fun parseWavDirectly(bytes: ByteArray, onProgress: (Float) -> Unit = {}): FloatArray? {
         if (bytes.size < 44) return null
         if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
             bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()) return null
@@ -713,6 +810,7 @@ class DigitalDelayEngine {
         if (totalFrames <= 0) return null
 
         val mono = FloatArray(totalFrames)
+        val stepNotify = (totalFrames / 30).coerceAtLeast(2048)
         for (f in 0 until totalFrames) {
             var sum = 0f
             val base = dataOffset + f * frameBytes
@@ -738,30 +836,60 @@ class DigitalDelayEngine {
                 sum += sample
             }
             mono[f] = (sum / channels).coerceIn(-1f, 1f)
+            if (f % stepNotify == 0) {
+                onProgress((f.toFloat() / totalFrames.toFloat()) * 0.70f)
+            }
         }
-        return resampleTo48k(mono, srcRate)
+        return resampleTo48k(mono, srcRate) { rp -> onProgress(0.70f + rp * 0.30f) }
     }
 
-    fun decodeAudioUri(context: Context, uri: Uri): FloatArray? {
+    fun decodeAudioUri(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): FloatArray? {
         var tempFile: File? = null
         try {
+            onProgress(0.01f)
+            var totalUriBytes = -1L
+            try {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (idx >= 0 && !c.isNull(idx)) totalUriBytes = c.getLong(idx)
+                    }
+                }
+            } catch (_: Throwable) {}
+
             // Copy URI stream into local cache first so MediaExtractor works reliably with MP3/M4A/OGG/FLAC/WAV from any file picker
             val cacheCopy = File(context.cacheDir, "import_track_${System.currentTimeMillis()}.tmp")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(cacheCopy).use { output ->
-                    input.copyTo(output)
+                    val buf = ByteArray(32768)
+                    var copied = 0L
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        output.write(buf, 0, r)
+                        copied += r
+                        if (totalUriBytes > 0L) {
+                            onProgress((copied.toFloat() / totalUriBytes.toFloat()).coerceIn(0f, 1f) * 0.15f)
+                        }
+                    }
                 }
             }
             if (!cacheCopy.exists() || cacheCopy.length() == 0L) return null
             tempFile = cacheCopy
+            onProgress(0.15f)
 
             // Fast path for PCM/Float/24-bit WAV files
             val headerBytes = ByteArray(12)
             FileInputStream(cacheCopy).use { it.read(headerBytes) }
             if (headerBytes[0] == 'R'.code.toByte() && headerBytes[1] == 'I'.code.toByte() &&
                 headerBytes[2] == 'F'.code.toByte() && headerBytes[3] == 'F'.code.toByte()) {
-                val parsedWav = parseWavDirectly(cacheCopy.readBytes())
-                if (parsedWav != null && parsedWav.isNotEmpty()) return parsedWav
+                val parsedWav = parseWavDirectly(cacheCopy.readBytes()) { wp ->
+                    onProgress(0.15f + wp * 0.85f)
+                }
+                if (parsedWav != null && parsedWav.isNotEmpty()) {
+                    onProgress(1f)
+                    return parsedWav
+                }
             }
 
             // Universal MediaExtractor + MediaCodec path for MP3, AAC, M4A, OGG, Opus, FLAC, 3GP
@@ -788,6 +916,7 @@ class DigitalDelayEngine {
             val mime = format.getString(MediaFormat.KEY_MIME) ?: "audio/mpeg"
             var srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
             var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             val codec = MediaCodec.createDecoderByType(mime)
@@ -799,6 +928,7 @@ class DigitalDelayEngine {
             var sawInputEOS = false
             var sawOutputEOS = false
             var safetyCycles = 0
+            var lastReported = 0.15f
 
             while (!sawOutputEOS && safetyCycles < 400000) {
                 safetyCycles++
@@ -814,6 +944,13 @@ class DigitalDelayEngine {
                             } else {
                                 val pts = extractor.sampleTime.coerceAtLeast(0L)
                                 codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                if (durationUs > 0L) {
+                                    val p = 0.15f + (pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f) * 0.70f
+                                    if (p - lastReported >= 0.01f) {
+                                        lastReported = p
+                                        onProgress(p)
+                                    }
+                                }
                                 extractor.advance()
                             }
                         }
@@ -877,7 +1014,10 @@ class DigitalDelayEngine {
             } catch (_: Throwable) {}
 
             if (rawFloats.isEmpty()) return null
-            return resampleTo48k(rawFloats.toFloatArray(), srcRate)
+            onProgress(0.85f)
+            return resampleTo48k(rawFloats.toFloatArray(), srcRate) { rp ->
+                onProgress(0.85f + rp * 0.15f)
+            }
         } catch (_: Throwable) {
             return null
         } finally {
@@ -892,7 +1032,8 @@ class DigitalDelayEngine {
 }
 
 class MainActivity : ComponentActivity() {
-    private val dspEngine = DigitalDelayEngine()
+    private val dspEngine: DigitalDelayEngine
+        get() = EngineHolder.engine
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -929,7 +1070,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        dspEngine.stopAll(this)
+        if (!isChangingConfigurations && !EngineHolder.backgroundModeEnabled) {
+            DelayAudioService.stop(this)
+            dspEngine.stopAll(this)
+        }
     }
 }
 
@@ -974,6 +1118,12 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var scrubProgress by remember { mutableFloatStateOf(0f) }
     var timeDisplayStr by remember { mutableStateOf("00:00 / 00:00") }
     var savedRecordings by remember { mutableStateOf<List<File>>(emptyList()) }
+
+    var isDecodingAudio by remember { mutableStateOf(false) }
+    var decodeProgress by remember { mutableFloatStateOf(0f) }
+    var isExportingWav by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableFloatStateOf(0f) }
+    var backgroundModeOn by remember { mutableStateOf(EngineHolder.backgroundModeEnabled) }
 
     var presetQuery by remember { mutableStateOf("") }
     var presetCategory by remember { mutableStateOf("All") }
@@ -1027,6 +1177,23 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
         engine.modTone = (modeSpec.name == "MOD")
     }
 
+    LaunchedEffect(micOn, filePlaying, isBypassed, activeMs, backgroundModeOn) {
+        EngineHolder.backgroundModeEnabled = backgroundModeOn
+        if (backgroundModeOn && (micOn || filePlaying)) {
+            DelayAudioService.startOrUpdate(context)
+        } else if (!backgroundModeOn && EngineHolder.isServiceRunning) {
+            DelayAudioService.stop(context)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        if (backgroundModeOn && (micOn || filePlaying)) {
+            DelayAudioService.startOrUpdate(context)
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1035,6 +1202,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             micOn = true
             engine.micEnabled = true
             isBypassed = false
+            if (backgroundModeOn) DelayAudioService.startOrUpdate(context)
             Toast.makeText(context, "Live Mic Active — Use wired earphones!", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "Microphone permission denied", Toast.LENGTH_SHORT).show()
@@ -1047,17 +1215,25 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
         if (uri != null) {
             engine.ensureStarted(context)
             val displayName = engine.getDisplayName(context, uri)
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
             loadedFileName = "Decoding $displayName..."
+            isDecodingAudio = true
+            decodeProgress = 0.01f
             thread {
-                val decoded = engine.decodeAudioUri(context, uri)
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val decoded = engine.decodeAudioUri(context, uri) { p ->
+                    mainHandler.post { decodeProgress = p.coerceIn(0f, 1f) }
+                }
+                mainHandler.post {
+                    isDecodingAudio = false
                     if (decoded != null && decoded.isNotEmpty()) {
+                        decodeProgress = 1f
                         engine.fileSamples = decoded
                         engine.filePositionSamples = 0
                         loadedFileName = displayName
                         isBypassed = false
-                        Toast.makeText(context, "✅ Loaded: $displayName", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "✅ Loaded (100%): $displayName", Toast.LENGTH_SHORT).show()
                     } else {
+                        decodeProgress = 0f
                         loadedFileName = "Unsupported or empty audio file"
                         Toast.makeText(context, "⚠️ Could not decode $displayName", Toast.LENGTH_LONG).show()
                     }
@@ -1269,7 +1445,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         ) {
                             if (!isRecording) {
                                 engine.ensureStarted(context)
-                                engine.startRecording()
+                                engine.startRecording(context)
                                 isRecording = true
                                 Toast.makeText(context, "🔴 Recording Live Output...", Toast.LENGTH_SHORT).show()
                             } else {
@@ -1573,7 +1749,39 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                     .border(1.dp, Color(0xFFD6D3D1), RoundedCornerShape(12.dp))
                                     .padding(11.dp)
                             ) {
-                                Text("🎵 $loadedFileName", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color(0xFF334155))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "🎵 $loadedFileName",
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = Color(0xFF334155),
+                                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                        )
+                                        if (isDecodingAudio) {
+                                            Text(
+                                                "${(decodeProgress * 100).toInt()}%",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Color(0xFF2554C7)
+                                            )
+                                        }
+                                    }
+                                    if (isDecodingAudio) {
+                                        LinearProgressIndicator(
+                                            progress = { decodeProgress },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                            color = Color(0xFF2554C7),
+                                            trackColor = Color(0xFFE2E8F0)
+                                        )
+                                    }
+                                }
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1635,6 +1843,39 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                 }
                             }
 
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Background Playback & FX", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1E293B))
+                                    Text("Keep delay & ongoing audio active when minimized", fontSize = 10.sp, color = Color(0xFF64748B))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (backgroundModeOn) Color(0xFF059669) else Color(0xFF94A3B8))
+                                        .clickable {
+                                            val next = !backgroundModeOn
+                                            backgroundModeOn = next
+                                            EngineHolder.backgroundModeEnabled = next
+                                            if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text(if (backgroundModeOn) "ON" else "OFF", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                                }
+                            }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1644,7 +1885,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text("Scrub Audio", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF334155))
-                                    Text(timeDisplayStr, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF2554C7), fontFamily = FontFamily.Monospace)
+                                    Text("${(scrubProgress * 100).toInt()}% • $timeDisplayStr", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF2554C7), fontFamily = FontFamily.Monospace)
                                 }
                                 Slider(
                                     value = scrubProgress,
@@ -1677,11 +1918,16 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                 onClick = {
                                     if (engine.fileSamples == null) {
                                         Toast.makeText(context, "Load an audio file or Demo first!", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "Rendering Studio WAV...", Toast.LENGTH_SHORT).show()
+                                    } else if (!isExportingWav) {
+                                        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                                        isExportingWav = true
+                                        exportProgress = 0f
                                         thread {
-                                            val savedPath = engine.renderFileWithEchoToWav(context)
-                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            val savedPath = engine.renderFileWithEchoToWav(context) { p ->
+                                                mainHandler.post { exportProgress = p.coerceIn(0f, 1f) }
+                                            }
+                                            mainHandler.post {
+                                                isExportingWav = false
                                                 savedRecordings = engine.listSavedWavFiles(context)
                                                 Toast.makeText(
                                                     context,
@@ -1696,7 +1942,20 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
                             ) {
-                                Text("⬇ SAVE WITH ECHO (WAV)", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                Text(
+                                    if (isExportingWav) "⏳ RENDERING WAV... ${(exportProgress * 100).toInt()}%" else "⬇ SAVE WITH ECHO (WAV)",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            if (isExportingWav) {
+                                LinearProgressIndicator(
+                                    progress = { exportProgress },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                    color = Color(0xFF059669),
+                                    trackColor = Color(0xFFE2E8F0)
+                                )
                             }
 
                             Column(
@@ -1779,10 +2038,18 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                         .background(Color(0xFF059669))
                                                         .clickable {
                                                             engine.ensureStarted(context)
+                                                            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                                                            isDecodingAudio = true
+                                                            decodeProgress = 0.01f
+                                                            loadedFileName = "Decoding ${file.name}..."
                                                             thread {
-                                                                val decoded = engine.decodeAudioUri(context, Uri.fromFile(file))
-                                                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                                val decoded = engine.decodeAudioUri(context, Uri.fromFile(file)) { p ->
+                                                                    mainHandler.post { decodeProgress = p.coerceIn(0f, 1f) }
+                                                                }
+                                                                mainHandler.post {
+                                                                    isDecodingAudio = false
                                                                     if (decoded != null) {
+                                                                        decodeProgress = 1f
                                                                         engine.fileSamples = decoded
                                                                         engine.filePositionSamples = 0
                                                                         engine.isFilePlaying = true
@@ -2092,6 +2359,20 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                             ) {
                                 Text("📶 HARDWARE & PRO FX SWITCHES", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
 
+                                SwitchSettingRow(
+                                    title = "Background Mode (Ongoing Audio)",
+                                    subtitle = "Keep live mic & audio deck FX running when screen is off",
+                                    checked = backgroundModeOn,
+                                    onCheckedChange = { enabled ->
+                                        backgroundModeOn = enabled
+                                        EngineHolder.backgroundModeEnabled = enabled
+                                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                )
                                 SwitchSettingRow(
                                     title = "Bluetooth Headset Mic (BT SCO)",
                                     subtitle = "Use connected Bluetooth microphone for input",
