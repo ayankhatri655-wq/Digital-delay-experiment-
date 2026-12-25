@@ -1403,6 +1403,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var timeDisplayStr by remember { mutableStateOf("00:00 / 00:00") }
     var savedRecordings by remember { mutableStateOf<List<SavedRecordingItem>>(emptyList()) }
     var selectedRecordingForAction by remember { mutableStateOf<SavedRecordingItem?>(null) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
 
     var isDecodingAudio by remember { mutableStateOf(false) }
     var decodeProgress by remember { mutableFloatStateOf(0f) }
@@ -1730,6 +1731,26 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             }
 
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFDC2626))
+                            .border(1.dp, Color(0xFF991B1B), RoundedCornerShape(10.dp))
+                            .clickable { showExitConfirmDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "⏻ OFF",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("RECORD", color = lowerAccent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
@@ -2766,6 +2787,41 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                 },
                 dismissButton = {
                     TextButton(onClick = { editKnobTitle = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showExitConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showExitConfirmDialog = false },
+                title = { Text("Turn Off & Leave App?", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp) },
+                text = {
+                    Text(
+                        "Would you like to turn off the full app, stop all background and foreground audio/FX, and leave the app?",
+                        fontSize = 13.sp,
+                        color = Color(0xFF334155)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showExitConfirmDialog = false
+                        EngineHolder.appMasterEnabled = false
+                        EngineHolder.backgroundModeEnabled = false
+                        engine.micEnabled = false
+                        engine.isFilePlaying = false
+                        engine.isBypassed = true
+                        GlobalAudioBooster.applyAll()
+                        DelayAudioService.stop(context)
+                        engine.stopAll(context)
+                        (context as? android.app.Activity)?.finishAffinity()
+                    }) {
+                        Text("Yes", color = Color(0xFFDC2626), fontWeight = FontWeight.ExtraBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExitConfirmDialog = false }) {
+                        Text("No", fontWeight = FontWeight.Bold)
+                    }
                 }
             )
         }
