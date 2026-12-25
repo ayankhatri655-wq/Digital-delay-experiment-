@@ -104,15 +104,9 @@ data class SavedRecordingItem(
     val dateModifiedMs: Long
 )
 
-enum class KnobSizeOption(val label: String, val outerDp: Dp, val capDp: Dp, val modeDp: Dp) {
-    VERY_SMALL("Very Small", 60.dp, 38.dp, 46.dp),
-    SMALL("Small", 68.dp, 44.dp, 52.dp),
-    MEDIUM("Medium", 76.dp, 50.dp, 58.dp),
-    LARGE("Large", 84.dp, 56.dp, 64.dp),
-    EXTRA_LARGE("Very Large", 92.dp, 62.dp, 70.dp)
-}
+data class KnobSizeOption(val label: String, val outerDp: Dp, val capDp: Dp, val modeDp: Dp)
 
-enum class ButtonSizeOption(
+data class ButtonSizeOption(
     val label: String,
     val btnWidth: Dp,
     val btnHeight: Dp,
@@ -120,12 +114,7 @@ enum class ButtonSizeOption(
     val pillPadH: Dp,
     val pillPadV: Dp,
     val pedalHeight: Dp
-) {
-    SMALL("Small", 38.dp, 23.dp, 9.sp, 8.dp, 4.dp, 56.dp),
-    MEDIUM("Medium", 44.dp, 27.dp, 10.sp, 10.dp, 5.dp, 66.dp),
-    LARGE("Large", 52.dp, 32.dp, 11.sp, 12.dp, 7.dp, 76.dp),
-    EXTRA_LARGE("Extra Large", 60.dp, 37.dp, 12.sp, 14.dp, 8.dp, 86.dp)
-}
+)
 
 val CHASSIS_THEMES = listOf(
     ChassisTheme("Classic Cream", Color(0xFFF3EFE2), Color(0xFFD6CEBA), Color(0xFF141417), Color(0xFF1E293B), Color(0xFF2554C7), Color(0xFF7488CC), Color(0xFF465899)),

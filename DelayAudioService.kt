@@ -87,7 +87,7 @@ class DelayAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PLAY -> {
-                if (engine.fileSamples != null) {
+                if (engine.fileTotalSamples > 0L) {
                     engine.ensureStarted(this)
                     engine.isFilePlaying = !engine.isFilePlaying
                     if (engine.isFilePlaying) engine.isBypassed = false
