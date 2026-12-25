@@ -178,7 +178,7 @@ class DelayAudioService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, playLabel, playPi)
+            .addAction(0, playLabel, playPausePi)
             .addAction(0, bypassLabel, bypassPi)
             .addAction(0, "Stop", stopPi)
             .build()
