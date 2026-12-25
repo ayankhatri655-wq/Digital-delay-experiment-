@@ -2106,165 +2106,34 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     }
 
                     2 -> {
-                        DrawerHeader("Preset Rack", "22 PRO PRESETS — NAAT, QASIDA & STUDIO FX") { activeTab = 0 }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = presetQuery,
-                            onValueChange = { presetQuery = it },
-                            placeholder = { Text("Search kalam or preset name...", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
+                        PresetRackDrawer(
+                            presetQuery = presetQuery,
+                            onPresetQueryChange = { presetQuery = it },
+                            presetCategory = presetCategory,
+                            onPresetCategoryChange = { presetCategory = it },
+                            onSelectPreset = { p ->
+                                val foundMode = DELAY_MODES.indexOfFirst { it.name == p.modeName }
+                                if (foundMode >= 0) modeIdx = foundMode
+                                level = p.level / 10f
+                                feedback = p.feedback / 10f
+                                timeNorm = p.time / 10f
+                                pingPong = p.pingPong
+                                isBypassed = false
+                                activeTab = 0
+                                Toast.makeText(context, "Loaded: ${p.name}", Toast.LENGTH_SHORT).show()
+                            },
+                            onClose = { activeTab = 0 }
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("All" to "All (22)", "Naat" to "Naat (11)", "Qasida" to "Qasida (3)", "Studio FX" to "Studio FX (8)").forEach { (key, label) ->
-                                val selected = presetCategory == key
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4))
-                                        .clickable { presetCategory = key }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                ) {
-                                    Text(label, color = if (selected) Color.White else Color(0xFF334155), fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Column(
-                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val filtered = PRO_PRESETS.filter {
-                                (presetCategory == "All" || it.category == presetCategory) &&
-                                (it.name.contains(presetQuery, ignoreCase = true) || it.category.contains(presetQuery, ignoreCase = true))
-                            }
-                            filtered.forEach { p ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White)
-                                        .border(1.dp, Color(0xFFE7E5E4), RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            val foundMode = DELAY_MODES.indexOfFirst { it.name == p.modeName }
-                                            if (foundMode >= 0) modeIdx = foundMode
-                                            level = p.level / 10f
-                                            feedback = p.feedback / 10f
-                                            timeNorm = p.time / 10f
-                                            pingPong = p.pingPong
-                                            isBypassed = false
-                                            activeTab = 0
-                                            Toast.makeText(context, "Loaded: ${p.name}", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .padding(12.dp)
-                                ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("${p.category.uppercase()} • ${p.modeName}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
-                                        Text("● READY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text("${p.id}. ${p.name}", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFFF1F5F9))
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text("E.LVL ${p.level}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                        Text("FB ${p.feedback}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                        Text("TIME ${p.time}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                        Text("PP ${if (p.pingPong) "ON" else "OFF"}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2554C7))
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     3 -> {
-                        DrawerHeader("Themes", "8 STUDIO FINISHES + LIGHT & DARK DECK") { activeTab = 0 }
-                        Spacer(Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Dark Studio Chassis", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = Color(0xFF0F172A))
-                                Text("Switch lower pedal body between Light & Dark", fontSize = 10.sp, color = Color(0xFF64748B))
-                            }
-                            Switch(
-                                checked = darkDeckMode,
-                                onCheckedChange = { darkDeckMode = it }
-                            )
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            val rows = CHASSIS_THEMES.chunked(2)
-                            rows.forEachIndexed { rIdx, pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                    pair.forEachIndexed { cIdx, item ->
-                                        val idx = rIdx * 2 + cIdx
-                                        val selected = themeIdx == idx
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(Color.White)
-                                                .border(2.dp, if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4), RoundedCornerShape(16.dp))
-                                                .clickable { themeIdx = idx; activeTab = 0 }
-                                                .padding(10.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(68.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(item.chassisBg)
-                                                    .border(1.dp, item.chassisBorder, RoundedCornerShape(12.dp))
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(25.dp)
-                                                        .background(item.deckBg),
-                                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    repeat(3) {
-                                                        Box(Modifier.size(9.dp).clip(CircleShape).background(item.knobTop))
-                                                    }
-                                                }
-                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                    Text("Delay", color = item.accentBlue, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                                                }
-                                            }
-                                            Spacer(Modifier.height(6.dp))
-                                            Text(item.name, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF1E293B))
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        ThemesDrawer(
+                            darkDeckMode = darkDeckMode,
+                            onDarkDeckModeChange = { darkDeckMode = it },
+                            themeIdx = themeIdx,
+                            onSelectTheme = { idx -> themeIdx = idx; activeTab = 0 },
+                            onClose = { activeTab = 0 }
+                        )
                     }
 
                     4 -> {
@@ -2499,6 +2368,170 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     TextButton(onClick = { editKnobTitle = null }) { Text("Cancel") }
                 }
             )
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.PresetRackDrawer(
+    presetQuery: String,
+    onPresetQueryChange: (String) -> Unit,
+    presetCategory: String,
+    onPresetCategoryChange: (String) -> Unit,
+    onSelectPreset: (DelayPreset) -> Unit,
+    onClose: () -> Unit
+) {
+    DrawerHeader("Preset Rack", "22 PRO PRESETS — NAAT, QASIDA & STUDIO FX", onClose)
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = presetQuery,
+        onValueChange = onPresetQueryChange,
+        placeholder = { Text("Search kalam or preset name...", fontSize = 12.sp) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf("All" to "All (22)", "Naat" to "Naat (11)", "Qasida" to "Qasida (3)", "Studio FX" to "Studio FX (8)").forEach { (key, label) ->
+            val selected = presetCategory == key
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4))
+                    .clickable { onPresetCategoryChange(key) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(label, color = if (selected) Color.White else Color(0xFF334155), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Column(
+        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val filtered = PRO_PRESETS.filter {
+            (presetCategory == "All" || it.category == presetCategory) &&
+            (it.name.contains(presetQuery, ignoreCase = true) || it.category.contains(presetQuery, ignoreCase = true))
+        }
+        filtered.forEach { p ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE7E5E4), RoundedCornerShape(14.dp))
+                    .clickable { onSelectPreset(p) }
+                    .padding(12.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${p.category.uppercase()} • ${p.modeName}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
+                    Text("● READY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                }
+                Spacer(Modifier.height(3.dp))
+                Text("${p.id}. ${p.name}", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFF1F5F9))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("E.LVL ${p.level}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text("FB ${p.feedback}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text("TIME ${p.time}", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text("PP ${if (p.pingPong) "ON" else "OFF"}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2554C7))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.ThemesDrawer(
+    darkDeckMode: Boolean,
+    onDarkDeckModeChange: (Boolean) -> Unit,
+    themeIdx: Int,
+    onSelectTheme: (Int) -> Unit,
+    onClose: () -> Unit
+) {
+    DrawerHeader("Themes", "8 STUDIO FINISHES + LIGHT & DARK DECK", onClose)
+    Spacer(Modifier.height(10.dp))
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text("Dark Studio Chassis", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = Color(0xFF0F172A))
+            Text("Switch lower pedal body between Light & Dark", fontSize = 10.sp, color = Color(0xFF64748B))
+        }
+        Switch(checked = darkDeckMode, onCheckedChange = onDarkDeckModeChange)
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val rows = CHASSIS_THEMES.chunked(2)
+        rows.forEachIndexed { rIdx, pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                pair.forEachIndexed { cIdx, item ->
+                    val idx = rIdx * 2 + cIdx
+                    val selected = themeIdx == idx
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .border(2.dp, if (selected) Color(0xFF2554C7) else Color(0xFFE7E5E4), RoundedCornerShape(16.dp))
+                            .clickable { onSelectTheme(idx) }
+                            .padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(item.chassisBg)
+                                .border(1.dp, item.chassisBorder, RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(25.dp)
+                                    .background(item.deckBg),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(3) {
+                                    Box(Modifier.size(9.dp).clip(CircleShape).background(item.knobTop))
+                                }
+                            }
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Delay", color = item.accentBlue, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(item.name, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color(0xFF1E293B))
+                    }
+                }
+            }
         }
     }
 }
