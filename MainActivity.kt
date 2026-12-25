@@ -3,6 +3,7 @@ package com.digitaldelay.max
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Process
 import android.os.StrictMode
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
@@ -22,6 +24,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,15 +50,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
@@ -83,6 +88,20 @@ data class ChassisTheme(
     val accentBlue: Color,
     val knobTop: Color,
     val knobEdge: Color
+)
+
+enum class KnobStyleOption(val label: String) {
+    NORMAL("Normal"),
+    PREMIUM("Premium"),
+    ULTRA_PREMIUM("Ultra Premium")
+}
+
+data class SavedRecordingItem(
+    val name: String,
+    val uri: Uri,
+    val file: File?,
+    val sizeBytes: Long,
+    val dateModifiedMs: Long
 )
 
 enum class KnobSizeOption(val label: String, val outerDp: Dp, val capDp: Dp, val modeDp: Dp) {
@@ -202,11 +221,40 @@ class DigitalDelayEngine {
     @Volatile var compressorEnabled = true
     @Volatile var reverbEnabled = false
 
-    @Volatile var fileSamples: FloatArray? = null
+    @Volatile var filePcmFile: File? = null
+    @Volatile var fileTotalSamples: Long = 0L
     @Volatile var isFilePlaying = false
     @Volatile var fileLoop = true
     @Volatile var fileVolume = 1.0f
-    @Volatile var filePositionSamples = 0
+    @Volatile var filePositionSamples: Long = 0L
+
+    fun setLoadedPcmFile(newFile: File?, totalSamples: Long) {
+        val old = filePcmFile
+        filePcmFile = newFile
+        fileTotalSamples = totalSamples.coerceAtLeast(0L)
+        filePositionSamples = 0L
+        if (old != null && old != newFile) {
+            try { old.delete() } catch (_: Throwable) {}
+        }
+    }
+
+    fun loadDemoPhrase(context: Context): Boolean {
+        val samples = generateDemoNaatPhrase()
+        val outFile = File(context.cacheDir, "decoded_demo_${System.currentTimeMillis()}.pcm")
+        try {
+            BufferedOutputStream(FileOutputStream(outFile), 16384).use { bos ->
+                val bb = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (s in samples) {
+                    bb.putShort((s.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+                }
+                bos.write(bb.array())
+            }
+            setLoadedPcmFile(outFile, samples.size.toLong())
+            return true
+        } catch (_: Throwable) {
+            return false
+        }
+    }
 
     @Volatile var inputPeak = 0f
     @Volatile var outputPeak = 0f
@@ -291,19 +339,75 @@ class DigitalDelayEngine {
         return savedPath
     }
 
-    fun listSavedWavFiles(context: Context): List<File> {
-        val list = mutableListOf<File>()
+    fun listSavedWavFiles(context: Context): List<SavedRecordingItem> {
+        val list = mutableListOf<SavedRecordingItem>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val proj = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED
+                )
+                val sel = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+                val args = arrayOf("DigitalDelayMAX_%.wav")
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    proj, sel, args,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                    val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: continue
+                        val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        list.add(
+                            SavedRecordingItem(
+                                name = name,
+                                uri = uri,
+                                file = null,
+                                sizeBytes = cursor.getLong(sizeCol),
+                                dateModifiedMs = cursor.getLong(dateCol) * 1000L
+                            )
+                        )
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
         try {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 ?.listFiles { f -> f.isFile && f.name.startsWith("DigitalDelayMAX_") && f.name.endsWith(".wav") }
-                ?.let { list.addAll(it) }
+                ?.forEach { f ->
+                    if (list.none { it.name == f.name }) {
+                        list.add(SavedRecordingItem(f.name, Uri.fromFile(f), f, f.length(), f.lastModified()))
+                    }
+                }
         } catch (_: Throwable) {}
         try {
             context.getExternalFilesDir(null)
                 ?.listFiles { f -> f.isFile && f.name.startsWith("DigitalDelayMAX_") && f.name.endsWith(".wav") }
-                ?.forEach { priv -> if (list.none { it.name == priv.name }) list.add(priv) }
+                ?.forEach { f ->
+                    if (list.none { it.name == f.name }) {
+                        list.add(SavedRecordingItem(f.name, Uri.fromFile(f), f, f.length(), f.lastModified()))
+                    }
+                }
         } catch (_: Throwable) {}
-        return list.sortedByDescending { it.lastModified() }
+        return list.sortedByDescending { it.dateModifiedMs }
+    }
+
+    fun deleteSavedRecording(context: Context, item: SavedRecordingItem): Boolean {
+        return try {
+            if (item.file != null && item.file.exists()) {
+                item.file.delete()
+            } else {
+                context.contentResolver.delete(item.uri, null, null) > 0
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -416,6 +520,9 @@ class DigitalDelayEngine {
                 val frameSize = 256
                 val micBuf = ShortArray(frameSize)
                 val outBuf = ShortArray(frameSize * 2)
+                val fileReadBytes = ByteArray(frameSize * 2)
+                var openedPcmFile: File? = null
+                var fileRaf: RandomAccessFile? = null
                 var recActive = false
                 var lastBtPref = btMicEnabled
                 player.play()
@@ -445,34 +552,67 @@ class DigitalDelayEngine {
                         recActive = false
                     }
 
+                    val targetPcm = filePcmFile
+                    if (targetPcm != openedPcmFile) {
+                        try { fileRaf?.close() } catch (_: Throwable) {}
+                        fileRaf = null
+                        openedPcmFile = targetPcm
+                        if (targetPcm != null && targetPcm.exists()) {
+                            try { fileRaf = RandomAccessFile(targetPcm, "r") } catch (_: Throwable) {}
+                        }
+                    }
+
                     val readCount = if (recActive && recorder != null) {
                         recorder.read(micBuf, 0, frameSize).coerceIn(0, frameSize)
                     } else {
                         frameSize
                     }
 
+                    var fileChunkCount = 0
+                    val totalFileSamp = fileTotalSamples
+                    if (isFilePlaying && fileRaf != null && totalFileSamp > 0L && EngineHolder.appMasterEnabled) {
+                        var pos = filePositionSamples
+                        if (pos >= totalFileSamp) {
+                            if (fileLoop) {
+                                pos = 0L
+                                filePositionSamples = 0L
+                            } else {
+                                isFilePlaying = false
+                            }
+                        }
+                        if (isFilePlaying) {
+                            val remain = (totalFileSamp - pos).coerceAtMost(readCount.toLong()).toInt()
+                            if (remain > 0) {
+                                try {
+                                    fileRaf!!.seek(pos * 2L)
+                                    val bytesRead = fileRaf!!.read(fileReadBytes, 0, remain * 2)
+                                    if (bytesRead > 0) {
+                                        fileChunkCount = bytesRead / 2
+                                        filePositionSamples = pos + fileChunkCount
+                                    }
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+
                     var inMax = 0f
                     var outMax = 0f
-                    val activeFile = fileSamples
                     val micLinearGain = 10.0.pow(micBoostDb / 20.0).toFloat()
-                    val outLinearGain = 10.0.pow(outputBoostDb / 20.0).toFloat()
+                    val outLinearGain = 10.0.pow(outputBoostDb / 20.0).toFloat() * GlobalAudioBooster.volumeBooster
+                    val masterActive = EngineHolder.appMasterEnabled
 
                     for (i in 0 until readCount) {
-                        var dry = if (recActive && i < micBuf.size) ((micBuf[i] / 32768f) * micLinearGain) else 0f
+                        var dry = if (masterActive && recActive && i < micBuf.size) ((micBuf[i] / 32768f) * micLinearGain) else 0f
 
                         if (noiseGateEnabled && abs(dry) < 0.015f) {
                             dry = 0f
                         }
 
-                        if (isFilePlaying && activeFile != null && activeFile.isNotEmpty()) {
-                            if (filePositionSamples < activeFile.size) {
-                                dry += activeFile[filePositionSamples] * fileVolume
-                                filePositionSamples++
-                            } else if (fileLoop) {
-                                filePositionSamples = 0
-                            } else {
-                                isFilePlaying = false
-                            }
+                        if (masterActive && i < fileChunkCount) {
+                            val b0 = fileReadBytes[i * 2].toInt() and 0xFF
+                            val b1 = fileReadBytes[i * 2 + 1].toInt()
+                            val sampleF = ((b1 shl 8) or b0) / 32768f
+                            dry += sampleF * fileVolume
                         }
 
                         for (b in 0..4) {
@@ -596,6 +736,7 @@ class DigitalDelayEngine {
                 }
 
                 try {
+                    fileRaf?.close()
                     if (recActive) recorder?.stop()
                     recorder?.release()
                     player.stop()
@@ -608,54 +749,91 @@ class DigitalDelayEngine {
     }
 
     fun renderFileWithEchoToWav(context: Context, onProgress: (Float) -> Unit = {}): String? {
-        val src = fileSamples ?: return null
-        val tailSamples = (sampleRate * 2.5f).toInt()
-        val total = src.size + tailSamples
+        val srcFile = filePcmFile ?: return null
+        val srcSamples = fileTotalSamples
+        if (!srcFile.exists() || srcSamples <= 0L) return null
+
+        val tailSamples = (sampleRate * 2.5f).toLong()
+        val total = srcSamples + tailSamples
         val dBufL = FloatArray(maxDelaySamples)
         val dBufR = FloatArray(maxDelaySamples)
         var wIdx = 0
         var lpL = 0f; var lpR = 0f
         val delaySamp = ((delayMs / 1000f) * sampleRate).toInt().coerceIn(1, maxDelaySamples - 1)
         val fb = feedback * 0.88f
-        val pcmOut = ByteArray(total * 4)
-        val stepNotify = (total / 40).coerceAtLeast(1024)
+        val stepNotify = (total / 40L).coerceAtLeast(1024L)
 
+        val tmpOutPcm = File(context.cacheDir, "render_echo_${System.currentTimeMillis()}.pcm")
         onProgress(0f)
-        for (i in 0 until total) {
-            val dry = if (i < src.size) src[i] * fileVolume else 0f
-            var rIdx = wIdx - delaySamp
-            if (rIdx < 0) rIdx += maxDelaySamples
-            var dL = dBufL[rIdx]
-            var dR = dBufR[rIdx]
-            if (analogTone) {
-                lpL += 0.24f * (dL - lpL)
-                lpR += 0.24f * (dR - lpR)
-                dL = lpL; dR = lpR
+        try {
+            FileInputStream(srcFile).use { fis ->
+                BufferedOutputStream(FileOutputStream(tmpOutPcm), 32768).use { bos ->
+                    val inBuf = ByteArray(8192)
+                    val outBuf = ByteArray(4)
+                    var inPos = 0
+                    var inBytes = 0
+                    var i = 0L
+                    while (i < total) {
+                        var dry = 0f
+                        if (i < srcSamples) {
+                            if (inPos + 1 >= inBytes) {
+                                inBytes = fis.read(inBuf)
+                                inPos = 0
+                            }
+                            if (inPos + 1 < inBytes) {
+                                val b0 = inBuf[inPos].toInt() and 0xFF
+                                val b1 = inBuf[inPos + 1].toInt()
+                                dry = (((b1 shl 8) or b0) / 32768f) * fileVolume
+                                inPos += 2
+                            }
+                        }
+                        var rIdx = wIdx - delaySamp
+                        if (rIdx < 0) rIdx += maxDelaySamples
+                        var dL = dBufL[rIdx]
+                        var dR = dBufR[rIdx]
+                        if (analogTone) {
+                            lpL += 0.24f * (dL - lpL)
+                            lpR += 0.24f * (dR - lpR)
+                            dL = lpL; dR = lpR
+                        }
+                        if (pingPong) {
+                            dBufL[wIdx] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
+                            dBufR[wIdx] = (dL * fb).coerceIn(-0.98f, 0.98f)
+                        } else {
+                            val nxt = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
+                            dBufL[wIdx] = nxt; dBufR[wIdx] = nxt
+                        }
+                        wIdx = (wIdx + 1) % maxDelaySamples
+                        val outL = (dry + dL * echoLevel).coerceIn(-1f, 1f)
+                        val outR = (dry + dR * echoLevel).coerceIn(-1f, 1f)
+                        val sL = (outL * 32767f).toInt().toShort()
+                        val sR = (outR * 32767f).toInt().toShort()
+                        outBuf[0] = (sL.toInt() and 0xFF).toByte()
+                        outBuf[1] = ((sL.toInt() shr 8) and 0xFF).toByte()
+                        outBuf[2] = (sR.toInt() and 0xFF).toByte()
+                        outBuf[3] = ((sR.toInt() shr 8) and 0xFF).toByte()
+                        bos.write(outBuf)
+                        if (i % stepNotify == 0L) {
+                            onProgress((i.toFloat() / total.toFloat()) * 0.92f)
+                        }
+                        i++
+                    }
+                }
             }
-            if (pingPong) {
-                dBufL[wIdx] = (dry + dR * fb).coerceIn(-0.98f, 0.98f)
-                dBufR[wIdx] = (dL * fb).coerceIn(-0.98f, 0.98f)
-            } else {
-                val nxt = (dry + dL * fb).coerceIn(-0.98f, 0.98f)
-                dBufL[wIdx] = nxt; dBufR[wIdx] = nxt
-            }
-            wIdx = (wIdx + 1) % maxDelaySamples
-            val outL = (dry + dL * echoLevel).coerceIn(-1f, 1f)
-            val outR = (dry + dR * echoLevel).coerceIn(-1f, 1f)
-            val sL = (outL * 32767f).toInt().toShort()
-            val sR = (outR * 32767f).toInt().toShort()
-            val off = i * 4
-            pcmOut[off] = (sL.toInt() and 0xFF).toByte()
-            pcmOut[off + 1] = ((sL.toInt() shr 8) and 0xFF).toByte()
-            pcmOut[off + 2] = (sR.toInt() and 0xFF).toByte()
-            pcmOut[off + 3] = ((sR.toInt() shr 8) and 0xFF).toByte()
-            if (i % stepNotify == 0) {
-                onProgress((i.toFloat() / total.toFloat()) * 0.95f)
-            }
+            val pcmByteSize = (total * 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val savedPath = writeWavFileFromPcmFile(
+                context,
+                "DigitalDelayMAX_Echo_${System.currentTimeMillis()}.wav",
+                tmpOutPcm,
+                pcmByteSize
+            )
+            onProgress(1f)
+            return savedPath
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            try { tmpOutPcm.delete() } catch (_: Throwable) {}
         }
-        val path = writeWavToDownloads(context, "DigitalDelayMAX_Echo_${System.currentTimeMillis()}.wav", pcmOut)
-        onProgress(1f)
-        return path
     }
 
     private fun buildWavHeader(pcmByteSize: Int): ByteArray {
@@ -678,6 +856,27 @@ class DigitalDelayEngine {
 
     private fun writeWavFileFromPcmFile(context: Context, fileName: String, pcmFile: File, pcmByteSize: Int): String? {
         val header = buildWavHeader(pcmByteSize)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "audio/wav")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(header)
+                        FileInputStream(pcmFile).use { fis -> fis.copyTo(out, 32768) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    return "Downloads/$fileName"
+                }
+            } catch (_: Throwable) {}
+        }
         fun copyInto(target: File): String? {
             FileOutputStream(target).use { fos ->
                 fos.write(header)
@@ -752,99 +951,146 @@ class DigitalDelayEngine {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "Audio_Track.mp3"
     }
 
-    private fun resampleTo48k(mono: FloatArray, srcRate: Int, onProgress: (Float) -> Unit = {}): FloatArray {
-        if (mono.isEmpty() || srcRate <= 0 || srcRate == sampleRate) {
-            onProgress(1f)
-            return mono
+    private fun writeResampledChunkToStream(
+        src: FloatArray,
+        srcCount: Int,
+        srcRate: Int,
+        bos: BufferedOutputStream
+    ): Long {
+        if (srcCount <= 0 || srcRate <= 0) return 0L
+        if (srcRate == sampleRate) {
+            val outBytes = ByteArray(srcCount * 2)
+            for (i in 0 until srcCount) {
+                val s = (src[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                outBytes[i * 2] = (s.toInt() and 0xFF).toByte()
+                outBytes[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+            }
+            bos.write(outBytes)
+            return srcCount.toLong()
         }
         val ratio = srcRate.toDouble() / sampleRate.toDouble()
-        val outLen = (mono.size / ratio).toInt().coerceAtLeast(1)
-        val stepNotify = (outLen / 15).coerceAtLeast(2048)
-        return FloatArray(outLen) { idx ->
+        val outLen = (srcCount / ratio).toInt().coerceAtLeast(1)
+        val outBytes = ByteArray(outLen * 2)
+        for (idx in 0 until outLen) {
             val pos = idx * ratio
-            val i0 = pos.toInt().coerceIn(0, mono.size - 1)
-            val i1 = (i0 + 1).coerceIn(0, mono.size - 1)
+            val i0 = pos.toInt().coerceIn(0, srcCount - 1)
+            val i1 = (i0 + 1).coerceIn(0, srcCount - 1)
             val frac = (pos - i0).toFloat()
-            if (idx % stepNotify == 0) {
-                onProgress(idx.toFloat() / outLen.toFloat())
-            }
-            mono[i0] * (1f - frac) + mono[i1] * frac
-        }.also { onProgress(1f) }
+            val v = (src[i0] * (1f - frac) + src[i1] * frac).coerceIn(-1f, 1f)
+            val s = (v * 32767f).toInt().toShort()
+            outBytes[idx * 2] = (s.toInt() and 0xFF).toByte()
+            outBytes[idx * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+        }
+        bos.write(outBytes)
+        return outLen.toLong()
     }
 
-    private fun parseWavDirectly(bytes: ByteArray, onProgress: (Float) -> Unit = {}): FloatArray? {
-        if (bytes.size < 44) return null
-        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
-            bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()) return null
+    private fun parseWavFileToPcm(
+        wavFile: File,
+        outPcmFile: File,
+        onProgress: (Float) -> Unit = {}
+    ): Long {
+        val fileLen = wavFile.length()
+        if (fileLen < 44L) return -1L
+        RandomAccessFile(wavFile, "r").use { raf ->
+            val hdr = ByteArray(12)
+            if (raf.read(hdr) != 12) return -1L
+            if (hdr[0] != 'R'.code.toByte() || hdr[1] != 'I'.code.toByte() ||
+                hdr[2] != 'F'.code.toByte() || hdr[3] != 'F'.code.toByte()) return -1L
 
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        var pos = 12
-        var audioFormat = 1
-        var channels = 1
-        var srcRate = 48000
-        var bitsPerSample = 16
-        var dataOffset = -1
-        var dataSize = 0
+            var pos = 12L
+            var audioFormat = 1
+            var channels = 1
+            var srcRate = 48000
+            var bitsPerSample = 16
+            var dataOffset = -1L
+            var dataSize = 0L
+            val chunkHdr = ByteArray(8)
 
-        while (pos + 8 <= bytes.size) {
-            val id = String(bytes, pos, 4, Charsets.US_ASCII)
-            val chunkSize = bb.getInt(pos + 4)
-            if (chunkSize < 0) break
-            if (id == "fmt " && pos + 24 <= bytes.size) {
-                audioFormat = bb.getShort(pos + 8).toInt() and 0xFFFF
-                channels = (bb.getShort(pos + 10).toInt() and 0xFFFF).coerceAtLeast(1)
-                srcRate = bb.getInt(pos + 12).coerceAtLeast(8000)
-                bitsPerSample = (bb.getShort(pos + 22).toInt() and 0xFFFF).coerceAtLeast(8)
-            } else if (id == "data") {
-                dataOffset = pos + 8
-                dataSize = chunkSize.coerceAtMost(bytes.size - dataOffset)
-                break
-            }
-            pos += 8 + chunkSize + (chunkSize and 1)
-        }
-
-        if (dataOffset < 0 || dataSize <= 0) return null
-        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
-        val frameBytes = bytesPerSample * channels
-        val totalFrames = dataSize / frameBytes
-        if (totalFrames <= 0) return null
-
-        val mono = FloatArray(totalFrames)
-        val stepNotify = (totalFrames / 30).coerceAtLeast(2048)
-        for (f in 0 until totalFrames) {
-            var sum = 0f
-            val base = dataOffset + f * frameBytes
-            for (c in 0 until channels) {
-                val off = base + c * bytesPerSample
-                val sample = when {
-                    audioFormat == 3 && bitsPerSample == 32 && off + 4 <= bytes.size ->
-                        bb.getFloat(off)
-                    bitsPerSample == 16 && off + 2 <= bytes.size ->
-                        bb.getShort(off) / 32768f
-                    bitsPerSample == 24 && off + 3 <= bytes.size -> {
-                        val b0 = bytes[off].toInt() and 0xFF
-                        val b1 = bytes[off + 1].toInt() and 0xFF
-                        val b2 = bytes[off + 2].toInt()
-                        ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
-                    }
-                    bitsPerSample == 32 && off + 4 <= bytes.size ->
-                        bb.getInt(off) / 2147483648f
-                    bitsPerSample == 8 && off < bytes.size ->
-                        ((bytes[off].toInt() and 0xFF) - 128) / 128f
-                    else -> 0f
+            while (pos + 8L <= fileLen) {
+                raf.seek(pos)
+                if (raf.read(chunkHdr) != 8) break
+                val id = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                val bb = ByteBuffer.wrap(chunkHdr).order(ByteOrder.LITTLE_ENDIAN)
+                val chunkSize = (bb.getInt(4).toLong() and 0xFFFFFFFFL)
+                if (id == "fmt " && chunkSize >= 16L && pos + 24L <= fileLen) {
+                    val fmtBuf = ByteArray(16)
+                    raf.read(fmtBuf)
+                    val fbb = ByteBuffer.wrap(fmtBuf).order(ByteOrder.LITTLE_ENDIAN)
+                    audioFormat = fbb.getShort(0).toInt() and 0xFFFF
+                    channels = (fbb.getShort(2).toInt() and 0xFFFF).coerceAtLeast(1)
+                    srcRate = fbb.getInt(4).coerceAtLeast(8000)
+                    bitsPerSample = (fbb.getShort(14).toInt() and 0xFFFF).coerceAtLeast(8)
+                } else if (id == "data") {
+                    dataOffset = pos + 8L
+                    dataSize = if (chunkSize > 0L) chunkSize.coerceAtMost(fileLen - dataOffset) else (fileLen - dataOffset)
+                    break
                 }
-                sum += sample
+                pos += 8L + chunkSize + (chunkSize and 1L)
             }
-            mono[f] = (sum / channels).coerceIn(-1f, 1f)
-            if (f % stepNotify == 0) {
-                onProgress((f.toFloat() / totalFrames.toFloat()) * 0.70f)
+
+            if (dataOffset < 0L || dataSize <= 0L) return -1L
+            val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
+            val frameBytes = bytesPerSample * channels
+            val totalFrames = dataSize / frameBytes
+            if (totalFrames <= 0L) return -1L
+
+            raf.seek(dataOffset)
+            val framesPerChunk = 8192
+            val readBuf = ByteArray(framesPerChunk * frameBytes)
+            val monoChunk = FloatArray(framesPerChunk)
+            var framesProcessed = 0L
+            var totalOutSamples = 0L
+            var lastReported = 0f
+
+            BufferedOutputStream(FileOutputStream(outPcmFile), 65536).use { bos ->
+                while (framesProcessed < totalFrames) {
+                    val toReadFrames = (totalFrames - framesProcessed).coerceAtMost(framesPerChunk.toLong()).toInt()
+                    val toReadBytes = toReadFrames * frameBytes
+                    val readBytes = raf.read(readBuf, 0, toReadBytes)
+                    if (readBytes <= 0) break
+                    val gotFrames = readBytes / frameBytes
+                    val bb = ByteBuffer.wrap(readBuf, 0, gotFrames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+                    for (f in 0 until gotFrames) {
+                        var sum = 0f
+                        val base = f * frameBytes
+                        for (c in 0 until channels) {
+                            val off = base + c * bytesPerSample
+                            val sample = when {
+                                audioFormat == 3 && bitsPerSample == 32 -> bb.getFloat(off)
+                                bitsPerSample == 16 -> bb.getShort(off) / 32768f
+                                bitsPerSample == 24 -> {
+                                    val b0 = readBuf[off].toInt() and 0xFF
+                                    val b1 = readBuf[off + 1].toInt() and 0xFF
+                                    val b2 = readBuf[off + 2].toInt()
+                                    ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+                                }
+                                bitsPerSample == 32 -> bb.getInt(off) / 2147483648f
+                                bitsPerSample == 8 -> ((readBuf[off].toInt() and 0xFF) - 128) / 128f
+                                else -> 0f
+                            }
+                            sum += sample
+                        }
+                        monoChunk[f] = (sum / channels).coerceIn(-1f, 1f)
+                    }
+                    totalOutSamples += writeResampledChunkToStream(monoChunk, gotFrames, srcRate, bos)
+                    framesProcessed += gotFrames
+                    val p = (framesProcessed.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+                    if (p - lastReported >= 0.01f) {
+                        lastReported = p
+                        onProgress(p)
+                    }
+                }
             }
+            onProgress(1f)
+            return totalOutSamples
         }
-        return resampleTo48k(mono, srcRate) { rp -> onProgress(0.70f + rp * 0.30f) }
     }
 
-    fun decodeAudioUri(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): FloatArray? {
+    fun decodeAudioUri(context: Context, uri: Uri, onProgress: (Float) -> Unit = {}): Boolean {
         var tempFile: File? = null
+        val outPcmFile = File(context.cacheDir, "decoded_track_${System.currentTimeMillis()}.pcm")
         try {
             onProgress(0.01f)
             var totalUriBytes = -1L
@@ -857,42 +1103,51 @@ class DigitalDelayEngine {
                 }
             } catch (_: Throwable) {}
 
-            // Copy URI stream into local cache first so MediaExtractor works reliably with MP3/M4A/OGG/FLAC/WAV from any file picker
+            // Copy URI stream into local cache in 64KB chunks (supports 2.0 GB+ files without OOM)
             val cacheCopy = File(context.cacheDir, "import_track_${System.currentTimeMillis()}.tmp")
             context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(cacheCopy).use { output ->
-                    val buf = ByteArray(32768)
+                BufferedOutputStream(FileOutputStream(cacheCopy), 65536).use { output ->
+                    val buf = ByteArray(65536)
                     var copied = 0L
+                    var lastCopyProg = 0f
                     while (true) {
                         val r = input.read(buf)
                         if (r <= 0) break
                         output.write(buf, 0, r)
                         copied += r
                         if (totalUriBytes > 0L) {
-                            onProgress((copied.toFloat() / totalUriBytes.toFloat()).coerceIn(0f, 1f) * 0.15f)
+                            val p = (copied.toFloat() / totalUriBytes.toFloat()).coerceIn(0f, 1f) * 0.15f
+                            if (p - lastCopyProg >= 0.01f) {
+                                lastCopyProg = p
+                                onProgress(p)
+                            }
                         }
                     }
                 }
             }
-            if (!cacheCopy.exists() || cacheCopy.length() == 0L) return null
+            if (!cacheCopy.exists() || cacheCopy.length() == 0L) {
+                try { outPcmFile.delete() } catch (_: Throwable) {}
+                return false
+            }
             tempFile = cacheCopy
             onProgress(0.15f)
 
-            // Fast path for PCM/Float/24-bit WAV files
+            // Streaming WAV path (supports 2.0 GB+ WAVs)
             val headerBytes = ByteArray(12)
             FileInputStream(cacheCopy).use { it.read(headerBytes) }
             if (headerBytes[0] == 'R'.code.toByte() && headerBytes[1] == 'I'.code.toByte() &&
                 headerBytes[2] == 'F'.code.toByte() && headerBytes[3] == 'F'.code.toByte()) {
-                val parsedWav = parseWavDirectly(cacheCopy.readBytes()) { wp ->
+                val wavSamples = parseWavFileToPcm(cacheCopy, outPcmFile) { wp ->
                     onProgress(0.15f + wp * 0.85f)
                 }
-                if (parsedWav != null && parsedWav.isNotEmpty()) {
+                if (wavSamples > 0L) {
+                    setLoadedPcmFile(outPcmFile, wavSamples)
                     onProgress(1f)
-                    return parsedWav
+                    return true
                 }
             }
 
-            // Universal MediaExtractor + MediaCodec path for MP3, AAC, M4A, OGG, Opus, FLAC, 3GP
+            // Universal streaming MediaExtractor + MediaCodec path for MP3, AAC, M4A, OGG, Opus, FLAC, 3GP
             val extractor = MediaExtractor()
             extractor.setDataSource(cacheCopy.absolutePath)
 
@@ -909,7 +1164,8 @@ class DigitalDelayEngine {
             }
             if (trackIndex < 0 || format == null) {
                 extractor.release()
-                return null
+                try { outPcmFile.delete() } catch (_: Throwable) {}
+                return false
             }
 
             extractor.selectTrack(trackIndex)
@@ -923,87 +1179,102 @@ class DigitalDelayEngine {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val rawFloats = ArrayList<Float>(srcRate * 8)
+            val chunkBuffer = FloatArray(16384)
+            var chunkCount = 0
+            var totalOutSamples = 0L
             val info = MediaCodec.BufferInfo()
             var sawInputEOS = false
             var sawOutputEOS = false
             var safetyCycles = 0
             var lastReported = 0.15f
 
-            while (!sawOutputEOS && safetyCycles < 400000) {
-                safetyCycles++
-                if (!sawInputEOS) {
-                    val inIdx = codec.dequeueInputBuffer(10000)
-                    if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)
-                        if (inBuf != null) {
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                sawInputEOS = true
-                            } else {
-                                val pts = extractor.sampleTime.coerceAtLeast(0L)
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                                if (durationUs > 0L) {
-                                    val p = 0.15f + (pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f) * 0.70f
-                                    if (p - lastReported >= 0.01f) {
-                                        lastReported = p
-                                        onProgress(p)
+            BufferedOutputStream(FileOutputStream(outPcmFile), 65536).use { bos ->
+                while (!sawOutputEOS && safetyCycles < 10_000_000) {
+                    safetyCycles++
+                    if (!sawInputEOS) {
+                        val inIdx = codec.dequeueInputBuffer(10000)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            if (inBuf != null) {
+                                val sampleSize = extractor.readSampleData(inBuf, 0)
+                                if (sampleSize < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    sawInputEOS = true
+                                } else {
+                                    val pts = extractor.sampleTime.coerceAtLeast(0L)
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                    if (durationUs > 0L) {
+                                        val p = 0.15f + (pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f) * 0.80f
+                                        if (p - lastReported >= 0.01f) {
+                                            lastReported = p
+                                            onProgress(p)
+                                        }
                                     }
+                                    extractor.advance()
                                 }
-                                extractor.advance()
                             }
+                        }
+                    }
+
+                    val outIdx = codec.dequeueOutputBuffer(info, 10000)
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val outFmt = codec.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    } else if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            outBuf.order(ByteOrder.LITTLE_ENDIAN)
+
+                            if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val floatCount = info.size / 4
+                                var i = 0
+                                while (i < floatCount) {
+                                    var sum = 0f
+                                    for (c in 0 until channels) {
+                                        if (i + c < floatCount) sum += outBuf.getFloat()
+                                    }
+                                    chunkBuffer[chunkCount++] = (sum / channels).coerceIn(-1f, 1f)
+                                    if (chunkCount >= chunkBuffer.size) {
+                                        totalOutSamples += writeResampledChunkToStream(chunkBuffer, chunkCount, srcRate, bos)
+                                        chunkCount = 0
+                                    }
+                                    i += channels
+                                }
+                            } else {
+                                val shortCount = info.size / 2
+                                var i = 0
+                                while (i < shortCount) {
+                                    var sum = 0f
+                                    for (c in 0 until channels) {
+                                        if (i + c < shortCount) sum += outBuf.getShort() / 32768f
+                                    }
+                                    chunkBuffer[chunkCount++] = (sum / channels).coerceIn(-1f, 1f)
+                                    if (chunkCount >= chunkBuffer.size) {
+                                        totalOutSamples += writeResampledChunkToStream(chunkBuffer, chunkCount, srcRate, bos)
+                                        chunkCount = 0
+                                    }
+                                    i += channels
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            sawOutputEOS = true
                         }
                     }
                 }
-
-                val outIdx = codec.dequeueOutputBuffer(info, 10000)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val outFmt = codec.outputFormat
-                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    }
-                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                    }
-                } else if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
-
-                        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                            val floatCount = info.size / 4
-                            var i = 0
-                            while (i < floatCount) {
-                                var sum = 0f
-                                for (c in 0 until channels) {
-                                    if (i + c < floatCount) sum += outBuf.getFloat()
-                                }
-                                rawFloats.add((sum / channels).coerceIn(-1f, 1f))
-                                i += channels
-                            }
-                        } else {
-                            val shortCount = info.size / 2
-                            var i = 0
-                            while (i < shortCount) {
-                                var sum = 0f
-                                for (c in 0 until channels) {
-                                    if (i + c < shortCount) sum += outBuf.getShort() / 32768f
-                                }
-                                rawFloats.add((sum / channels).coerceIn(-1f, 1f))
-                                i += channels
-                            }
-                        }
-                    }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        sawOutputEOS = true
-                    }
+                if (chunkCount > 0) {
+                    totalOutSamples += writeResampledChunkToStream(chunkBuffer, chunkCount, srcRate, bos)
                 }
             }
 
@@ -1013,13 +1284,16 @@ class DigitalDelayEngine {
                 extractor.release()
             } catch (_: Throwable) {}
 
-            if (rawFloats.isEmpty()) return null
-            onProgress(0.85f)
-            return resampleTo48k(rawFloats.toFloatArray(), srcRate) { rp ->
-                onProgress(0.85f + rp * 0.15f)
+            if (totalOutSamples <= 0L) {
+                try { outPcmFile.delete() } catch (_: Throwable) {}
+                return false
             }
+            setLoadedPcmFile(outPcmFile, totalOutSamples)
+            onProgress(1f)
+            return true
         } catch (_: Throwable) {
-            return null
+            try { outPcmFile.delete() } catch (_: Throwable) {}
+            return false
         } finally {
             try { tempFile?.delete() } catch (_: Throwable) {}
         }
@@ -1097,9 +1371,30 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var modeIdx by remember { mutableIntStateOf(2) }
     var themeIdx by remember { mutableIntStateOf(0) }
     var darkDeckMode by remember { mutableStateOf(false) }
-    var knobSizeOption by remember { mutableStateOf(KnobSizeOption.LARGE) }
-    var buttonSizeOption by remember { mutableStateOf(ButtonSizeOption.MEDIUM) }
+    var knobSizeScale by remember { mutableFloatStateOf(1.0f) }
+    var buttonSizeScale by remember { mutableFloatStateOf(1.0f) }
+    var knobStyleOption by remember { mutableStateOf(KnobStyleOption.PREMIUM) }
     var activeTab by remember { mutableIntStateOf(0) }
+
+    val knobSizeOption = remember(knobSizeScale) {
+        KnobSizeOption(
+            label = "${(knobSizeScale * 100).roundToInt()}%",
+            outerDp = (64f * knobSizeScale).dp,
+            capDp = (46f * knobSizeScale).dp,
+            modeDp = (58f * knobSizeScale).dp
+        )
+    }
+    val buttonSizeOption = remember(buttonSizeScale) {
+        ButtonSizeOption(
+            label = "${(buttonSizeScale * 100).roundToInt()}%",
+            btnWidth = (44f * buttonSizeScale).dp,
+            btnHeight = (30f * buttonSizeScale).dp,
+            btnText = (10f * buttonSizeScale.coerceIn(0.85f, 1.15f)).sp,
+            pedalHeight = (54f * buttonSizeScale).dp,
+            pillPadH = (11f * buttonSizeScale).dp,
+            pillPadV = (5f * buttonSizeScale).dp
+        )
+    }
 
     var micBoostDb by remember { mutableFloatStateOf(0f) }
     var outBoostDb by remember { mutableFloatStateOf(0f) }
@@ -1117,18 +1412,29 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var trackVol by remember { mutableFloatStateOf(1.0f) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
     var timeDisplayStr by remember { mutableStateOf("00:00 / 00:00") }
-    var savedRecordings by remember { mutableStateOf<List<File>>(emptyList()) }
+    var savedRecordings by remember { mutableStateOf<List<SavedRecordingItem>>(emptyList()) }
+    var selectedRecordingForAction by remember { mutableStateOf<SavedRecordingItem?>(null) }
 
     var isDecodingAudio by remember { mutableStateOf(false) }
     var decodeProgress by remember { mutableFloatStateOf(0f) }
     var isExportingWav by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
     var backgroundModeOn by remember { mutableStateOf(EngineHolder.backgroundModeEnabled) }
+    var appMasterOn by remember { mutableStateOf(EngineHolder.appMasterEnabled) }
 
     var presetQuery by remember { mutableStateOf("") }
     var presetCategory by remember { mutableStateOf("All") }
 
     val eqValues = remember { mutableStateListOf(0f, -1f, 2f, 3f, 2f) }
+    val eq10Bands = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+    var eqMasterOn by remember { mutableStateOf(GlobalAudioBooster.eqEnabled) }
+    var bassBoostOn by remember { mutableStateOf(GlobalAudioBooster.bassBoostEnabled) }
+    var bassStrength by remember { mutableFloatStateOf(GlobalAudioBooster.bassBoostStrength) }
+    var loudnessOn by remember { mutableStateOf(GlobalAudioBooster.loudnessEnabled) }
+    var loudnessStrength by remember { mutableFloatStateOf(GlobalAudioBooster.loudnessStrength) }
+    var virtualizerOn by remember { mutableStateOf(GlobalAudioBooster.virtualizerEnabled) }
+    var virtualizerStrength by remember { mutableFloatStateOf(GlobalAudioBooster.virtualizerStrength) }
+    var volumeBoost by remember { mutableFloatStateOf(GlobalAudioBooster.volumeBooster) }
 
     var editKnobTitle by remember { mutableStateOf<String?>(null) }
     var editKnobInput by remember { mutableStateOf("") }
@@ -1143,6 +1449,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     val bpm = (60000 / activeMs.coerceAtLeast(30)).coerceIn(20, 999)
 
     LaunchedEffect(Unit) {
+        GlobalAudioBooster.register(context)
         engine.ensureStarted(context)
         savedRecordings = engine.listSavedWavFiles(context)
         while (true) {
@@ -1150,11 +1457,11 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             inPeakUi = engine.inputPeak
             outPeakUi = engine.outputPeak
             filePlaying = engine.isFilePlaying
-            val samples = engine.fileSamples
-            if (samples != null && samples.isNotEmpty()) {
+            val totSamples = engine.fileTotalSamples
+            if (totSamples > 0L) {
                 val curSec = engine.filePositionSamples / engine.sampleRate
-                val totSec = samples.size / engine.sampleRate
-                scrubProgress = engine.filePositionSamples.toFloat() / samples.size.toFloat()
+                val totSec = totSamples / engine.sampleRate
+                scrubProgress = (engine.filePositionSamples.toDouble() / totSamples.toDouble()).toFloat().coerceIn(0f, 1f)
                 timeDisplayStr = String.format("%02d:%02d / %02d:%02d", curSec / 60, curSec % 60, totSec / 60, totSec % 60)
             }
         }
@@ -1220,15 +1527,14 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             isDecodingAudio = true
             decodeProgress = 0.01f
             thread {
-                val decoded = engine.decodeAudioUri(context, uri) { p ->
+                val ok = engine.decodeAudioUri(context, uri) { p ->
                     mainHandler.post { decodeProgress = p.coerceIn(0f, 1f) }
                 }
                 mainHandler.post {
                     isDecodingAudio = false
-                    if (decoded != null && decoded.isNotEmpty()) {
+                    if (ok && engine.fileTotalSamples > 0L) {
                         decodeProgress = 1f
-                        engine.fileSamples = decoded
-                        engine.filePositionSamples = 0
+                        engine.filePositionSamples = 0L
                         loadedFileName = displayName
                         isBypassed = false
                         Toast.makeText(context, "✅ Loaded (100%): $displayName", Toast.LENGTH_SHORT).show()
@@ -1301,6 +1607,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         label = lblELevel,
                         value = level,
                         sizeSpec = knobSizeOption,
+                        knobStyle = knobStyleOption,
                         knobTop = baseTheme.knobTop,
                         knobEdge = baseTheme.knobEdge,
                         arcColor = Color(0xFF38BDF8),
@@ -1317,6 +1624,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         label = lblFb,
                         value = feedback,
                         sizeSpec = knobSizeOption,
+                        knobStyle = knobStyleOption,
                         knobTop = baseTheme.knobTop,
                         knobEdge = baseTheme.knobEdge,
                         arcColor = Color(0xFF34D399),
@@ -1333,6 +1641,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         label = lblTime,
                         value = timeNorm,
                         sizeSpec = knobSizeOption,
+                        knobStyle = knobStyleOption,
                         knobTop = baseTheme.knobTop,
                         knobEdge = baseTheme.knobEdge,
                         arcColor = Color(0xFFFBBF24),
@@ -1629,7 +1938,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     .background(Color(0xFF1A1A20))
                     .border(2.dp, Color(0xFF3F3F46), RoundedCornerShape(16.dp))
                     .clickable {
-                        if (!micOn && engine.fileSamples == null) {
+                        if (!micOn && engine.fileTotalSamples <= 0L) {
                             val granted = ContextCompat.checkSelfPermission(
                                 context, Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
@@ -1691,36 +2000,80 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color.Black.copy(alpha = 0.12f))
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                val tabs = listOf("🎙️", "🎵", "🎛️", "🎨", "⚙️")
-                tabs.forEachIndexed { idx, icon ->
-                    Box(
+                val tabs = listOf(
+                    "🎙️" to "Pedal",
+                    "🎵" to "File",
+                    "🎛️" to "Presets",
+                    "🎚️" to "Equalizer",
+                    "🎨" to "Themes",
+                    "⚙️" to "Settings"
+                )
+                tabs.forEachIndexed { idx, (icon, label) ->
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (activeTab == idx) Color.White.copy(alpha = 0.85f) else Color.Transparent)
+                            .background(if (activeTab == idx) Color.White.copy(alpha = 0.88f) else Color.Transparent)
                             .clickable {
                                 if (idx == 1) savedRecordings = engine.listSavedWavFiles(context)
                                 activeTab = idx
                             }
-                            .padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(icon, fontSize = 14.sp)
+                        Text(icon, fontSize = 13.sp)
+                        Text(
+                            label,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeTab == idx) Color(0xFF0F172A) else lowerTextMain.copy(alpha = 0.8f),
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
 
         if (activeTab != 0) {
+            var drawerDragY by remember(activeTab) { mutableFloatStateOf(0f) }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .offset { IntOffset(0, drawerDragY.roundToInt().coerceAtLeast(0)) }
                     .clip(RoundedCornerShape(32.dp))
                     .background(Color(0xFFF5F1E6))
-                    .padding(16.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(activeTab) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (drawerDragY > 180f) {
+                                        activeTab = 0
+                                    }
+                                    drawerDragY = 0f
+                                },
+                                onDragCancel = { drawerDragY = 0f }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                drawerDragY = (drawerDragY + dragAmount).coerceAtLeast(0f)
+                            }
+                        }
+                        .padding(top = 2.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF94A3B8))
+                    )
+                }
                 when (activeTab) {
                     1 -> {
                         DrawerHeader("File echo", "MP3, WAV, M4A, OGG & FLAC DECK") { activeTab = 0 }
@@ -1787,7 +2140,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
                                     onClick = {
-                                        if (engine.fileSamples == null) {
+                                        if (engine.fileTotalSamples <= 0L) {
                                             Toast.makeText(context, "Load a file or tap Load Demo first", Toast.LENGTH_SHORT).show()
                                         } else {
                                             engine.ensureStarted(context)
@@ -1805,11 +2158,11 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                 Button(
                                     onClick = {
                                         engine.ensureStarted(context)
-                                        engine.fileSamples = engine.generateDemoNaatPhrase()
-                                        engine.filePositionSamples = 0
-                                        loadedFileName = "Demo_Naat_Vocal_Phrase.wav"
-                                        isBypassed = false
-                                        Toast.makeText(context, "Demo Vocal Phrase Loaded!", Toast.LENGTH_SHORT).show()
+                                        if (engine.loadDemoPhrase(context)) {
+                                            loadedFileName = "Demo_Naat_Vocal_Phrase.wav"
+                                            isBypassed = false
+                                            Toast.makeText(context, "Demo Vocal Phrase Loaded!", Toast.LENGTH_SHORT).show()
+                                        }
                                     },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp),
@@ -1891,8 +2244,8 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                     value = scrubProgress,
                                     onValueChange = { p ->
                                         scrubProgress = p
-                                        val total = engine.fileSamples?.size ?: 0
-                                        if (total > 0) engine.filePositionSamples = (p * total).toInt().coerceIn(0, total - 1)
+                                        val total = engine.fileTotalSamples
+                                        if (total > 0L) engine.filePositionSamples = (p.toDouble() * total.toDouble()).toLong().coerceIn(0L, total - 1L)
                                     }
                                 )
                             }
@@ -1916,7 +2269,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
 
                             Button(
                                 onClick = {
-                                    if (engine.fileSamples == null) {
+                                    if (engine.fileTotalSamples <= 0L) {
                                         Toast.makeText(context, "Load an audio file or Demo first!", Toast.LENGTH_SHORT).show()
                                     } else if (!isExportingWav) {
                                         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -2014,22 +2367,31 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                         color = Color(0xFF64748B)
                                     )
                                 } else {
+                                    Text("Hold any recording for Share / Delete options", fontSize = 9.sp, color = Color(0xFF64748B))
                                     val dateFmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
-                                    savedRecordings.forEach { file ->
-                                        val kbSize = (file.length() / 1024).coerceAtLeast(1)
+                                    savedRecordings.forEach { item ->
+                                        val kbSize = (item.sizeBytes / 1024L).coerceAtLeast(1L)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(Color(0xFFF8FAFC))
                                                 .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp))
+                                                .pointerInput(item.uri) {
+                                                    detectTapGestures(
+                                                        onLongPress = {
+                                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                            selectedRecordingForAction = item
+                                                        }
+                                                    )
+                                                }
                                                 .padding(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                                Text(file.name, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text("${dateFmt.format(Date(file.lastModified()))} • ${kbSize} KB", fontSize = 9.sp, color = Color(0xFF64748B))
+                                                Text(item.name, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${dateFmt.format(Date(item.dateModifiedMs))} • ${kbSize} KB", fontSize = 9.sp, color = Color(0xFF64748B))
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 Box(
@@ -2041,19 +2403,18 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                             val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
                                                             isDecodingAudio = true
                                                             decodeProgress = 0.01f
-                                                            loadedFileName = "Decoding ${file.name}..."
+                                                            loadedFileName = "Decoding ${item.name}..."
                                                             thread {
-                                                                val decoded = engine.decodeAudioUri(context, Uri.fromFile(file)) { p ->
+                                                                val ok = engine.decodeAudioUri(context, item.uri) { p ->
                                                                     mainHandler.post { decodeProgress = p.coerceIn(0f, 1f) }
                                                                 }
                                                                 mainHandler.post {
                                                                     isDecodingAudio = false
-                                                                    if (decoded != null) {
+                                                                    if (ok && engine.fileTotalSamples > 0L) {
                                                                         decodeProgress = 1f
-                                                                        engine.fileSamples = decoded
-                                                                        engine.filePositionSamples = 0
+                                                                        engine.filePositionSamples = 0L
                                                                         engine.isFilePlaying = true
-                                                                        loadedFileName = file.name
+                                                                        loadedFileName = item.name
                                                                         isBypassed = false
                                                                     }
                                                                 }
@@ -2067,35 +2428,10 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(7.dp))
                                                         .background(Color(0xFF0284C7))
-                                                        .clickable {
-                                                            try {
-                                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                                    type = "audio/wav"
-                                                                    putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
-                                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                                }
-                                                                context.startActivity(Intent.createChooser(shareIntent, "Share WAV Recording"))
-                                                            } catch (_: Throwable) {
-                                                                Toast.makeText(context, "Saved at: ${file.absolutePath}", Toast.LENGTH_LONG).show()
-                                                            }
-                                                        }
+                                                        .clickable { selectedRecordingForAction = item }
                                                         .padding(horizontal = 8.dp, vertical = 5.dp)
                                                 ) {
-                                                    Text("📤", fontSize = 10.sp)
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(7.dp))
-                                                        .background(Color(0xFFE11D48))
-                                                        .clickable {
-                                                            if (file.delete()) {
-                                                                savedRecordings = engine.listSavedWavFiles(context)
-                                                                Toast.makeText(context, "Deleted recording", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                                                ) {
-                                                    Text("🗑️", fontSize = 10.sp)
+                                                    Text("•••", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
@@ -2127,6 +2463,78 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     }
 
                     3 -> {
+                        EqualizerDrawer(
+                            engine = engine,
+                            appMasterOn = appMasterOn,
+                            onAppMasterChange = { en ->
+                                appMasterOn = en
+                                EngineHolder.appMasterEnabled = en
+                                GlobalAudioBooster.applyAll()
+                            },
+                            backgroundModeOn = backgroundModeOn,
+                            onBackgroundModeChange = { en ->
+                                backgroundModeOn = en
+                                EngineHolder.backgroundModeEnabled = en
+                                if (en && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            eqBands = eq10Bands,
+                            eqEnabled = eqMasterOn,
+                            onEqEnabledChange = { en ->
+                                eqMasterOn = en
+                                GlobalAudioBooster.eqEnabled = en
+                                GlobalAudioBooster.applyAll()
+                            },
+                            bassBoostOn = bassBoostOn,
+                            onBassBoostOnChange = { en ->
+                                bassBoostOn = en
+                                GlobalAudioBooster.bassBoostEnabled = en
+                                GlobalAudioBooster.applyAll()
+                            },
+                            bassStrength = bassStrength,
+                            onBassStrengthChange = { v ->
+                                bassStrength = v
+                                GlobalAudioBooster.bassBoostStrength = v
+                                GlobalAudioBooster.applyAll()
+                            },
+                            loudnessOn = loudnessOn,
+                            onLoudnessOnChange = { en ->
+                                loudnessOn = en
+                                GlobalAudioBooster.loudnessEnabled = en
+                                GlobalAudioBooster.applyAll()
+                            },
+                            loudnessStrength = loudnessStrength,
+                            onLoudnessStrengthChange = { v ->
+                                loudnessStrength = v
+                                GlobalAudioBooster.loudnessStrength = v
+                                GlobalAudioBooster.applyAll()
+                            },
+                            virtualizerOn = virtualizerOn,
+                            onVirtualizerOnChange = { en ->
+                                virtualizerOn = en
+                                GlobalAudioBooster.virtualizerEnabled = en
+                                GlobalAudioBooster.applyAll()
+                            },
+                            virtualizerStrength = virtualizerStrength,
+                            onVirtualizerStrengthChange = { v ->
+                                virtualizerStrength = v
+                                GlobalAudioBooster.virtualizerStrength = v
+                                GlobalAudioBooster.applyAll()
+                            },
+                            volumeBoost = volumeBoost,
+                            onVolumeBoostChange = { v ->
+                                volumeBoost = v
+                                GlobalAudioBooster.volumeBooster = v
+                                GlobalAudioBooster.applyAll()
+                            },
+                            onClose = { activeTab = 0 }
+                        )
+                    }
+
+                    4 -> {
                         ThemesDrawer(
                             darkDeckMode = darkDeckMode,
                             onDarkDeckModeChange = { darkDeckMode = it },
@@ -2136,8 +2544,8 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         )
                     }
 
-                    4 -> {
-                        DrawerHeader("Studio Settings", "KNOB & BUTTON SIZE, BT MIC, 5-BAND EQ & FX") { activeTab = 0 }
+                    5 -> {
+                        DrawerHeader("Studio Settings", "KNOB DESIGN, SIZE SLIDERS, BT MIC, EQ & FX") { activeTab = 0 }
                         Spacer(Modifier.height(10.dp))
 
                         Column(
@@ -2153,65 +2561,27 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                     .background(Color.White)
                                     .padding(12.dp)
                             ) {
-                                Text("🎛️ CUSTOM KNOB SIZE", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+                                Text("✨ KNOB DESIGN STYLE", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
                                 Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    KnobSizeOption.values().forEach { opt ->
-                                        val isSel = knobSizeOption == opt
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    KnobStyleOption.values().forEach { style ->
+                                        val isSel = knobStyleOption == style
                                         Box(
                                             modifier = Modifier
+                                                .weight(1f)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (isSel) Color(0xFF2554C7) else Color(0xFFF1F5F9))
                                                 .border(1.dp, if (isSel) Color(0xFF1D4ED8) else Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
-                                                .clickable { knobSizeOption = opt }
-                                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                                .clickable { knobStyleOption = style }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                opt.label,
-                                                fontSize = 11.sp,
+                                                style.label,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isSel) Color.White else Color(0xFF1E293B)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp)
-                            ) {
-                                Text("🔘 CUSTOM BUTTON & FOOTSWITCH SIZE", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ButtonSizeOption.values().forEach { opt ->
-                                        val isSel = buttonSizeOption == opt
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isSel) Color(0xFF2554C7) else Color(0xFFF1F5F9))
-                                                .border(1.dp, if (isSel) Color(0xFF1D4ED8) else Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
-                                                .clickable { buttonSizeOption = opt }
-                                                .padding(horizontal = 11.dp, vertical = 7.dp)
-                                        ) {
-                                            Text(
-                                                opt.label,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSel) Color.White else Color(0xFF1E293B)
+                                                color = if (isSel) Color.White else Color(0xFF1E293B),
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -2224,12 +2594,53 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(Color.White)
                                     .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("🎛️ HARDWARE SIZE SLIDERS", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Knob Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
+                                    Slider(
+                                        value = knobSizeScale,
+                                        onValueChange = { knobSizeScale = it },
+                                        valueRange = 0.70f..1.25f,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                                    )
+                                    Text("${(knobSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Button Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
+                                    Slider(
+                                        value = buttonSizeScale,
+                                        onValueChange = { buttonSizeScale = it },
+                                        valueRange = 0.75f..1.25f,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                                    )
+                                    Text("${(buttonSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White)
+                                    .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text("📶 HARDWARE & PRO FX SWITCHES", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+                                Text("📶 MASTER, BACKGROUND & PRO FX SWITCHES", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
 
                                 SwitchSettingRow(
-                                    title = "Background Mode (Ongoing Audio)",
+                                    title = "Full App Audio Engine",
+                                    subtitle = "Master ON/OFF switch for all audio & booster FX",
+                                    checked = appMasterOn,
+                                    onCheckedChange = { enabled ->
+                                        appMasterOn = enabled
+                                        EngineHolder.appMasterEnabled = enabled
+                                        GlobalAudioBooster.applyAll()
+                                    }
+                                )
+                                SwitchSettingRow(
+                                    title = "Background FX (Ongoing Audio)",
                                     subtitle = "Keep live mic & audio deck FX running when screen is off",
                                     checked = backgroundModeOn,
                                     onCheckedChange = { enabled ->
@@ -2366,6 +2777,44 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                 },
                 dismissButton = {
                     TextButton(onClick = { editKnobTitle = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (selectedRecordingForAction != null) {
+            val item = selectedRecordingForAction!!
+            AlertDialog(
+                onDismissRequest = { selectedRecordingForAction = null },
+                title = { Text(item.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                text = { Text("Choose an action for this recording:", fontSize = 12.sp, color = Color(0xFF475569)) },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            selectedRecordingForAction = null
+                            try {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "audio/wav"
+                                    putExtra(Intent.EXTRA_STREAM, item.uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share WAV Recording"))
+                            } catch (_: Throwable) {
+                                Toast.makeText(context, "Unable to share recording", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("📤 Share", fontWeight = FontWeight.Bold) }
+                        TextButton(onClick = {
+                            selectedRecordingForAction = null
+                            if (engine.deleteSavedRecording(context, item)) {
+                                savedRecordings = engine.listSavedWavFiles(context)
+                                Toast.makeText(context, "Deleted recording", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Could not delete recording", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("🗑️ Delete", color = Color(0xFFE11D48), fontWeight = FontWeight.Bold) }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { selectedRecordingForAction = null }) { Text("Cancel") }
                 }
             )
         }
@@ -2581,6 +3030,7 @@ fun StudioHardwareKnob(
     label: String,
     value: Float,
     sizeSpec: KnobSizeOption,
+    knobStyle: KnobStyleOption = KnobStyleOption.PREMIUM,
     knobTop: Color,
     knobEdge: Color,
     arcColor: Color,
@@ -2609,20 +3059,26 @@ fun StudioHardwareKnob(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                for (t in 0..10) {
-                    val deg = 135f + (t / 10f) * 270f
+                val tickCount = if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) 20 else 10
+                for (t in 0..tickCount) {
+                    val deg = 135f + (t / tickCount.toFloat()) * 270f
                     val rad = Math.toRadians(deg.toDouble())
                     val r1 = size.minDimension * 0.44f
                     val r2 = size.minDimension * 0.49f
+                    val isLit = (t / tickCount.toFloat()) <= clamped
                     drawLine(
-                        color = Color(0xFF64748B),
+                        color = if (knobStyle == KnobStyleOption.ULTRA_PREMIUM && isLit) arcColor else Color(0xFF64748B),
                         start = Offset(center.x + (r1 * cos(rad)).toFloat(), center.y + (r1 * sin(rad)).toFloat()),
                         end = Offset(center.x + (r2 * cos(rad)).toFloat(), center.y + (r2 * sin(rad)).toFloat()),
-                        strokeWidth = 1.5.dp.toPx(),
+                        strokeWidth = if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) 1.8.dp.toPx() else 1.5.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
-                val stroke = 3.2.dp.toPx()
+                val stroke = when (knobStyle) {
+                    KnobStyleOption.NORMAL -> 2.5.dp.toPx()
+                    KnobStyleOption.PREMIUM -> 3.4.dp.toPx()
+                    KnobStyleOption.ULTRA_PREMIUM -> 4.2.dp.toPx()
+                }
                 val inset = 7.dp.toPx()
                 drawArc(
                     color = Color(0xFF1E293B),
@@ -2633,6 +3089,17 @@ fun StudioHardwareKnob(
                     size = Size(size.width - inset * 2, size.height - inset * 2),
                     style = Stroke(width = stroke, cap = StrokeCap.Round)
                 )
+                if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) {
+                    drawArc(
+                        color = arcColor.copy(alpha = 0.25f),
+                        startAngle = 135f,
+                        sweepAngle = 270f * clamped,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2, size.height - inset * 2),
+                        style = Stroke(width = stroke * 2.1f, cap = StrokeCap.Round)
+                    )
+                }
                 drawArc(
                     color = arcColor,
                     startAngle = 135f,
@@ -2644,11 +3111,27 @@ fun StudioHardwareKnob(
                 )
             }
 
+            val capBrush = when (knobStyle) {
+                KnobStyleOption.NORMAL -> Brush.verticalGradient(listOf(knobTop, knobEdge))
+                KnobStyleOption.PREMIUM -> Brush.radialGradient(listOf(knobTop, knobEdge, Color(0xFF1E2436)))
+                KnobStyleOption.ULTRA_PREMIUM -> Brush.radialGradient(
+                    listOf(Color.White.copy(alpha = 0.9f), knobTop, knobEdge, Color(0xFF0B0F19))
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(sizeSpec.capDp)
                     .clip(CircleShape)
-                    .background(Brush.radialGradient(listOf(knobTop, knobEdge, Color(0xFF1E2436)))),
+                    .background(capBrush)
+                    .then(
+                        if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) {
+                            Modifier.border(1.5.dp, arcColor.copy(alpha = 0.7f), CircleShape)
+                        } else if (knobStyle == KnobStyleOption.PREMIUM) {
+                            Modifier.border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -2656,10 +3139,10 @@ fun StudioHardwareKnob(
                     val rOut = size.minDimension * 0.43f
                     val rIn = size.minDimension * 0.12f
                     drawLine(
-                        color = Color.White,
+                        color = if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) arcColor else Color.White,
                         start = Offset(center.x + (rIn * cos(rad)).toFloat(), center.y + (rIn * sin(rad)).toFloat()),
                         end = Offset(center.x + (rOut * cos(rad)).toFloat(), center.y + (rOut * sin(rad)).toFloat()),
-                        strokeWidth = 2.6.dp.toPx(),
+                        strokeWidth = if (knobStyle == KnobStyleOption.ULTRA_PREMIUM) 3.dp.toPx() else 2.6.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }

@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 object EngineHolder {
     val engine = DigitalDelayEngine()
     @Volatile var backgroundModeEnabled = true
+    @Volatile var appMasterEnabled = true
     @Volatile var isServiceRunning = false
 }
 
@@ -63,6 +64,7 @@ class DelayAudioService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        GlobalAudioBooster.register(this)
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DigitalDelayMAX::AudioDSP")?.apply {
