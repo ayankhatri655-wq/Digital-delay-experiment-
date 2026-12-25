@@ -18,11 +18,15 @@ jobs:
       - name: Auto-Generate Android Project & Custom Knob Icon
         run: |
           mkdir -p app/src/main/java/com/digitaldelay/max
+          mkdir -p app/src/main/java/com/bgs/updater
+          mkdir -p app/src/main/res/xml
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/mipmap-anydpi-v26
 
           if ls *.kt 1> /dev/null 2>&1; then
             cp *.kt app/src/main/java/com/digitaldelay/max/
+          cp updater/*.kt app/src/main/java/com/bgs/updater/
+          cp updater/file_paths.xml app/src/main/res/xml/
           fi
 
           cat << 'EOF' > gradle.properties
@@ -70,8 +74,8 @@ jobs:
                   applicationId = "com.digitaldelay.max"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "1.1"
+                  versionCode = 4
+                  versionName = "1.2.0"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
@@ -88,6 +92,8 @@ jobs:
               implementation("androidx.compose.ui:ui")
               implementation("androidx.compose.ui:ui-graphics")
               implementation("androidx.compose.material3:material3")
+              implementation("androidx.work:work-runtime-ktx:2.9.1")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
           }
           EOF
 
@@ -173,6 +179,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.BLUETOOTH" />
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -202,6 +212,18 @@ jobs:
                       android:name=".DelayAudioService"
                       android:exported="false"
                       android:foregroundServiceType="mediaPlayback|microphone" />
+                                <activity
+                      android:name="com.bgs.updater.UpdateSettingsActivity"
+                      android:exported="false" />
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
               </application>
           </manifest>
           EOF
@@ -243,7 +265,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.1"
+          TAG="v1.0.2"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "DigitalDelayMAX.apk" --clobber
           else

@@ -19,6 +19,8 @@ import android.provider.OpenableColumns
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import com.bgs.updater.AppUpdateManager
+import com.bgs.updater.UpdateConfig
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1300,6 +1302,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppUpdateManager.checkOnFreshLaunch(
+            this,
+            this,
+            UpdateConfig("ayankhatri655-wq", "Digital-delay-experiment-", "Digital Delay MAX")
+        )
         try {
             StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
         } catch (_: Throwable) {}
