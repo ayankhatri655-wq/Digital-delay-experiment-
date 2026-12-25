@@ -1737,18 +1737,34 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFDC2626))
-                            .border(1.dp, Color(0xFF991B1B), RoundedCornerShape(10.dp))
-                            .clickable { showExitConfirmDialog = true }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1B20))
+                            .border(1.dp, Color(0xFF2D313B), CircleShape)
+                            .clickable { showExitConfirmDialog = true },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            "⏻ OFF",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Canvas(modifier = Modifier.size(18.dp)) {
+                            val strokeW = 2.2.dp.toPx()
+                            val iconColor = Color(0xFFAE4646)
+                            val inset = 2.dp.toPx()
+                            drawArc(
+                                color = iconColor,
+                                startAngle = -52f,
+                                sweepAngle = 284f,
+                                useCenter = false,
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - inset * 2, size.height - inset * 2),
+                                style = Stroke(width = strokeW, cap = StrokeCap.Butt)
+                            )
+                            drawLine(
+                                color = iconColor,
+                                start = Offset(center.x, 0f),
+                                end = Offset(center.x, center.y),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Butt
+                            )
+                        }
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
