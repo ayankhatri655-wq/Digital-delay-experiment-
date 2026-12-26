@@ -2650,214 +2650,47 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     }
 
                     5 -> {
-                        DrawerHeader("Studio Settings", "KNOB DESIGN, SIZE SLIDERS, BT MIC, EQ & FX") { activeTab = 0 }
-                        Spacer(Modifier.height(10.dp))
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp)
-                            ) {
-                                Text("✨ KNOB DESIGN STYLE", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-                                Spacer(Modifier.height(8.dp))
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    KnobStyleOption.values().forEach { style ->
-                                        val isSel = knobStyleOption == style
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isSel) Color(0xFF2554C7) else Color(0xFFF1F5F9))
-                                                .border(1.dp, if (isSel) Color(0xFF1D4ED8) else Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
-                                                .clickable { knobStyleOption = style }
-                                                .padding(vertical = 8.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                style.label,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSel) Color.White else Color(0xFF1E293B),
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
+                        StudioSettingsDrawer(
+                            engine = engine,
+                            knobStyleOption = knobStyleOption,
+                            onKnobStyleChange = { knobStyleOption = it },
+                            knobSizeScale = knobSizeScale,
+                            onKnobSizeScaleChange = { knobSizeScale = it },
+                            buttonSizeScale = buttonSizeScale,
+                            onButtonSizeScaleChange = { buttonSizeScale = it },
+                            appMasterOn = appMasterOn,
+                            onAppMasterChange = { enabled ->
+                                appMasterOn = enabled
+                                EngineHolder.appMasterEnabled = enabled
+                                if (enabled) engine.ensureStarted(context)
+                                GlobalAudioBooster.applyAll()
+                            },
+                            backgroundModeOn = backgroundModeOn,
+                            onBackgroundModeChange = { enabled ->
+                                backgroundModeOn = enabled
+                                EngineHolder.backgroundModeEnabled = enabled
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text("🎛️ HARDWARE SIZE SLIDERS", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Knob Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
-                                    Slider(
-                                        value = knobSizeScale,
-                                        onValueChange = { knobSizeScale = it },
-                                        valueRange = 0.70f..1.25f,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                                    )
-                                    Text("${(knobSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Button Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
-                                    Slider(
-                                        value = buttonSizeScale,
-                                        onValueChange = { buttonSizeScale = it },
-                                        valueRange = 0.75f..1.25f,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                                    )
-                                    Text("${(buttonSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("📶 MASTER, BACKGROUND & PRO FX SWITCHES", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-
-                                SwitchSettingRow(
-                                    title = "Full App Audio Engine",
-                                    subtitle = "Master ON/OFF switch for all audio & booster FX",
-                                    checked = appMasterOn,
-                                    onCheckedChange = { enabled ->
-                                        appMasterOn = enabled
-                                        EngineHolder.appMasterEnabled = enabled
-                                        GlobalAudioBooster.applyAll()
-                                    }
-                                )
-                                SwitchSettingRow(
-                                    title = "Background FX (Ongoing Audio)",
-                                    subtitle = "Keep live mic & audio deck FX running when screen is off",
-                                    checked = backgroundModeOn,
-                                    onCheckedChange = { enabled ->
-                                        backgroundModeOn = enabled
-                                        EngineHolder.backgroundModeEnabled = enabled
-                                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    }
-                                )
-                                SwitchSettingRow(
-                                    title = "Bluetooth Headset Mic (BT SCO)",
-                                    subtitle = "Use connected Bluetooth microphone for input",
-                                    checked = btMicOn,
-                                    onCheckedChange = { btMicOn = it }
-                                )
-                                SwitchSettingRow(
-                                    title = "Studio Hall Reverb",
-                                    subtitle = "Lush acoustic dome tail layered with delay",
-                                    checked = reverbOn,
-                                    onCheckedChange = { reverbOn = it }
-                                )
-                                SwitchSettingRow(
-                                    title = "Vocal Compressor",
-                                    subtitle = "Smooth dynamic leveling for loud recitations",
-                                    checked = compressorOn,
-                                    onCheckedChange = { compressorOn = it }
-                                )
-                                SwitchSettingRow(
-                                    title = "Noise Gate",
-                                    subtitle = "Cuts background room hiss between phrases",
-                                    checked = noiseGateOn,
-                                    onCheckedChange = { noiseGateOn = it }
-                                )
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("🔊 PREAMP & OUTPUT BOOST", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Mic Boost", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(68.dp))
-                                    Slider(
-                                        value = micBoostDb,
-                                        onValueChange = { micBoostDb = it },
-                                        valueRange = 0f..24f,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                                    )
-                                    Text("+${micBoostDb.roundToInt()}dB", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Out Boost", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(68.dp))
-                                    Slider(
-                                        value = outBoostDb,
-                                        onValueChange = { outBoostDb = it },
-                                        valueRange = 0f..12f,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                                    )
-                                    Text("+${outBoostDb.roundToInt()}dB", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
-                                }
-                            }
-
-                            val bandLabels = listOf("80 Hz", "250 Hz", "1 kHz", "4 kHz", "10 kHz")
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text("🎚️ 5-BAND VOCAL EQUALIZER", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
-                                bandLabels.forEachIndexed { idx, freqLbl ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(freqLbl, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(52.dp))
-                                        Slider(
-                                            value = eqValues[idx],
-                                            onValueChange = { v ->
-                                                eqValues[idx] = v
-                                                engine.setEqBand(idx, v)
-                                            },
-                                            valueRange = -12f..12f,
-                                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                                        )
-                                        val dbInt = eqValues[idx].roundToInt()
-                                        Text(
-                                            "${if (dbInt > 0) "+" else ""}${dbInt}dB",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.width(42.dp),
-                                            textAlign = TextAlign.End
-                                        )
-                                    }
-                                }
-                            }
-                            Button(
-                                onClick = { showAppTour = true },
-                                modifier = Modifier.fillMaxWidth().height(42.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))
-                            ) {
-                                Text("📖 Show App Tour & Feature Guide", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        }
+                            },
+                            btMicOn = btMicOn,
+                            onBtMicChange = { btMicOn = it },
+                            reverbOn = reverbOn,
+                            onReverbChange = { reverbOn = it },
+                            compressorOn = compressorOn,
+                            onCompressorChange = { compressorOn = it },
+                            noiseGateOn = noiseGateOn,
+                            onNoiseGateChange = { noiseGateOn = it },
+                            micBoostDb = micBoostDb,
+                            onMicBoostChange = { micBoostDb = it },
+                            outBoostDb = outBoostDb,
+                            onOutBoostChange = { outBoostDb = it },
+                            eqValues = eqValues,
+                            onShowAppTour = { showAppTour = true },
+                            onClose = { activeTab = 0 }
+                        )
                     }
                 }
             }
@@ -2975,6 +2808,234 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                     TextButton(onClick = { selectedRecordingForAction = null }) { Text("Cancel") }
                 }
             )
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.StudioSettingsDrawer(
+    engine: DigitalDelayEngine,
+    knobStyleOption: KnobStyleOption,
+    onKnobStyleChange: (KnobStyleOption) -> Unit,
+    knobSizeScale: Float,
+    onKnobSizeScaleChange: (Float) -> Unit,
+    buttonSizeScale: Float,
+    onButtonSizeScaleChange: (Float) -> Unit,
+    appMasterOn: Boolean,
+    onAppMasterChange: (Boolean) -> Unit,
+    backgroundModeOn: Boolean,
+    onBackgroundModeChange: (Boolean) -> Unit,
+    btMicOn: Boolean,
+    onBtMicChange: (Boolean) -> Unit,
+    reverbOn: Boolean,
+    onReverbChange: (Boolean) -> Unit,
+    compressorOn: Boolean,
+    onCompressorChange: (Boolean) -> Unit,
+    noiseGateOn: Boolean,
+    onNoiseGateChange: (Boolean) -> Unit,
+    micBoostDb: Float,
+    onMicBoostChange: (Float) -> Unit,
+    outBoostDb: Float,
+    onOutBoostChange: (Float) -> Unit,
+    eqValues: MutableList<Float>,
+    onShowAppTour: () -> Unit,
+    onClose: () -> Unit
+) {
+    DrawerHeader("Studio Settings", "KNOB DESIGN, SIZE SLIDERS, BT MIC, EQ & FX", onClose)
+    Spacer(Modifier.height(10.dp))
+
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+                .padding(12.dp)
+        ) {
+            Text("✨ KNOB DESIGN STYLE", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                KnobStyleOption.values().forEach { style ->
+                    val isSel = knobStyleOption == style
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSel) Color(0xFF2554C7) else Color(0xFFF1F5F9))
+                            .border(1.dp, if (isSel) Color(0xFF1D4ED8) else Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                            .clickable { onKnobStyleChange(style) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            style.label,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSel) Color.White else Color(0xFF1E293B),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("🎛️ HARDWARE SIZE SLIDERS", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Knob Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
+                Slider(
+                    value = knobSizeScale,
+                    onValueChange = onKnobSizeScaleChange,
+                    valueRange = 0.70f..1.25f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                Text("${(knobSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Button Size", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(82.dp))
+                Slider(
+                    value = buttonSizeScale,
+                    onValueChange = onButtonSizeScaleChange,
+                    valueRange = 0.75f..1.25f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                Text("${(buttonSizeScale * 100).roundToInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("📶 MASTER, BACKGROUND & PRO FX SWITCHES", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+
+            SwitchSettingRow(
+                title = "Full App Audio Engine",
+                subtitle = "Master ON/OFF switch for all audio & booster FX",
+                checked = appMasterOn,
+                onCheckedChange = onAppMasterChange
+            )
+            SwitchSettingRow(
+                title = "Background FX (Ongoing Audio)",
+                subtitle = "Keep live mic & audio deck FX running when screen is off",
+                checked = backgroundModeOn,
+                onCheckedChange = onBackgroundModeChange
+            )
+            SwitchSettingRow(
+                title = "Bluetooth Headset Mic (BT SCO)",
+                subtitle = "Use connected Bluetooth microphone for input",
+                checked = btMicOn,
+                onCheckedChange = onBtMicChange
+            )
+            SwitchSettingRow(
+                title = "Studio Hall Reverb",
+                subtitle = "Lush acoustic dome tail layered with delay",
+                checked = reverbOn,
+                onCheckedChange = onReverbChange
+            )
+            SwitchSettingRow(
+                title = "Vocal Compressor",
+                subtitle = "Smooth dynamic leveling for loud recitations",
+                checked = compressorOn,
+                onCheckedChange = onCompressorChange
+            )
+            SwitchSettingRow(
+                title = "Noise Gate",
+                subtitle = "Cuts background room hiss between phrases",
+                checked = noiseGateOn,
+                onCheckedChange = onNoiseGateChange
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("🔊 PREAMP & OUTPUT BOOST", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Mic Boost", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(68.dp))
+                Slider(
+                    value = micBoostDb,
+                    onValueChange = onMicBoostChange,
+                    valueRange = 0f..24f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                Text("+${micBoostDb.roundToInt()}dB", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Out Boost", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(68.dp))
+                Slider(
+                    value = outBoostDb,
+                    onValueChange = onOutBoostChange,
+                    valueRange = 0f..12f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                Text("+${outBoostDb.roundToInt()}dB", fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(44.dp), textAlign = TextAlign.End)
+            }
+        }
+
+        val bandLabels = listOf("80 Hz", "250 Hz", "1 kHz", "4 kHz", "10 kHz")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("🎚️ 5-BAND VOCAL EQUALIZER", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, color = Color(0xFF2554C7))
+            bandLabels.forEachIndexed { idx, freqLbl ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(freqLbl, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(52.dp))
+                    Slider(
+                        value = eqValues[idx],
+                        onValueChange = { v ->
+                            eqValues[idx] = v
+                            engine.setEqBand(idx, v)
+                        },
+                        valueRange = -12f..12f,
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                    )
+                    val dbInt = eqValues[idx].roundToInt()
+                    Text(
+                        "${if (dbInt > 0) "+" else ""}${dbInt}dB",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.width(42.dp),
+                        textAlign = TextAlign.End
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = onShowAppTour,
+            modifier = Modifier.fillMaxWidth().height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))
+        ) {
+            Text("📖 Show App Tour & Feature Guide", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
         }
     }
 }
