@@ -463,6 +463,7 @@ class DigitalDelayEngine {
         }
     }
 
+    @Synchronized
     @SuppressLint("MissingPermission")
     fun ensureStarted(context: Context) {
         if (isEngineRunning) return
@@ -720,7 +721,13 @@ class DigitalDelayEngine {
                     inputPeak = inMax
                     outputPeak = outMax
                     if (readCount > 0) {
-                        player.write(outBuf, 0, readCount * 2)
+                        if (player.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            try { player.play() } catch (_: Throwable) {}
+                        }
+                        val written = player.write(outBuf, 0, readCount * 2)
+                        if (written < 0) {
+                            Thread.sleep(10)
+                        }
                     } else {
                         Thread.sleep(5)
                     }
@@ -1302,6 +1309,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!dspEngine.isEngineRunning) {
+            EngineHolder.appMasterEnabled = true
+            EngineHolder.backgroundModeEnabled = true
+        }
         AppUpdateManager.checkOnFreshLaunch(
             this,
             this,
@@ -1454,6 +1465,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             inPeakUi = engine.inputPeak
             outPeakUi = engine.outputPeak
             filePlaying = engine.isFilePlaying
+            isBypassed = engine.isBypassed
             val totSamples = engine.fileTotalSamples
             if (totSamples > 0L) {
                 val curSec = engine.filePositionSamples / engine.sampleRate
@@ -2176,9 +2188,15 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                         if (engine.fileTotalSamples <= 0L) {
                                             Toast.makeText(context, "Load a file or tap Load Demo first", Toast.LENGTH_SHORT).show()
                                         } else {
+                                            EngineHolder.appMasterEnabled = true
+                                            appMasterOn = true
                                             engine.ensureStarted(context)
+                                            if (!engine.isFilePlaying && engine.filePositionSamples >= engine.fileTotalSamples - 256L) {
+                                                engine.filePositionSamples = 0L
+                                            }
                                             engine.isFilePlaying = !engine.isFilePlaying
                                             isBypassed = false
+                                            engine.isBypassed = false
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -2834,6 +2852,7 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                         engine.isFilePlaying = false
                         engine.isBypassed = true
                         GlobalAudioBooster.applyAll()
+                        GlobalAudioBooster.releaseEffects()
                         DelayAudioService.stop(context)
                         engine.stopAll(context)
                         (context as? android.app.Activity)?.finishAffinity()

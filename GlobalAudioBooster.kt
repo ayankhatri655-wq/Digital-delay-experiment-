@@ -172,7 +172,7 @@ object GlobalAudioBooster {
         } catch (_: Throwable) {}
     }
 
-    private fun releaseEffects() {
+    fun releaseEffects() {
         try { equalizer?.release() } catch (_: Throwable) {}
         try { bassBoost?.release() } catch (_: Throwable) {}
         try { loudness?.release() } catch (_: Throwable) {}
