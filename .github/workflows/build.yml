@@ -74,8 +74,8 @@ jobs:
                   applicationId = "com.digitaldelay.max"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "1.2.2"
+                  versionCode = 7
+                  versionName = "2.0.1"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
@@ -265,7 +265,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.5"
+          TAG="v2.0.1"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "DigitalDelayMAX.apk" --clobber
           else
