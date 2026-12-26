@@ -1422,6 +1422,8 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
     var savedRecordings by remember { mutableStateOf<List<SavedRecordingItem>>(emptyList()) }
     var selectedRecordingForAction by remember { mutableStateOf<SavedRecordingItem?>(null) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
+    val appPrefs = remember { context.getSharedPreferences("digital_delay_prefs", Context.MODE_PRIVATE) }
+    var showAppTour by remember { mutableStateOf(!appPrefs.getBoolean("onboarding_seen", false)) }
 
     var isDecodingAudio by remember { mutableStateOf(false) }
     var decodeProgress by remember { mutableFloatStateOf(0f) }
@@ -1752,8 +1754,30 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (appMasterOn) Color(0xFF059669) else Color(0xFF475569))
+                            .clickable {
+                                val next = !appMasterOn
+                                appMasterOn = next
+                                EngineHolder.appMasterEnabled = next
+                                if (next) engine.ensureStarted(context)
+                                GlobalAudioBooster.applyAll()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            if (appMasterOn) "🔊 ENGINE: ON" else "🔇 ENGINE: OFF",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -2244,6 +2268,36 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                         .padding(horizontal = 12.dp, vertical = 4.dp)
                                 ) {
                                     Text(if (fileLoop) "ON" else "OFF", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Full Audio Engine", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1E293B))
+                                    Text("Master ON/OFF for deck playback, mic & FX", fontSize = 10.sp, color = Color(0xFF64748B))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (appMasterOn) Color(0xFF059669) else Color(0xFFE11D48))
+                                        .clickable {
+                                            val next = !appMasterOn
+                                            appMasterOn = next
+                                            EngineHolder.appMasterEnabled = next
+                                            if (next) engine.ensureStarted(context)
+                                            GlobalAudioBooster.applyAll()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text(if (appMasterOn) "ON" else "OFF", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                                 }
                             }
 
@@ -2795,10 +2849,27 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
                                     }
                                 }
                             }
+                            Button(
+                                onClick = { showAppTour = true },
+                                modifier = Modifier.fillMaxWidth().height(42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A))
+                            ) {
+                                Text("📖 Show App Tour & Feature Guide", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
             }
+        }
+
+        if (showAppTour) {
+            AppTourDialog(
+                onFinishOrSkip = {
+                    appPrefs.edit().putBoolean("onboarding_seen", true).apply()
+                    showAppTour = false
+                }
+            )
         }
 
         if (editKnobTitle != null) {
@@ -2906,6 +2977,84 @@ fun DigitalDelayMaxCloneApp(engine: DigitalDelayEngine) {
             )
         }
     }
+}
+
+@Composable
+fun AppTourDialog(onFinishOrSkip: () -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    val steps = listOf(
+        Triple(
+            "1/4 • Studio Delay Pedal",
+            "Live Echo, Tap Tempo & 3 Knob Styles",
+            "Turn E.LEVEL, FEEDBACK, and TIME (or tap any number to type exact values). Use TAP TEMPO, PING-PONG stereo bounce, HOLD loop, and toggle 🔊 ENGINE: ON right from the main screen."
+        ),
+        Triple(
+            "2/4 • File Echo & 2.0 GB+ Deck",
+            "Stream Large Audio + Live % Progress",
+            "Load MP3, WAV, M4A, OGG, or FLAC files up to 2.0 GB+ with live % decode progress. Scrub playback, export with echo directly to Downloads, and long-press saved recordings to Share or Delete."
+        ),
+        Triple(
+            "3/4 • Equalizer & Volume Booster",
+            "10-Band EQ, Bass, Loudness & Virtualizer",
+            "Open the Equalizer tab in the bottom bar to sculpt sound with the 10-band interactive curve, presets, Bass Boost, Loudness, Virtualizer, and 0–200% Volume Booster."
+        ),
+        Triple(
+            "4/4 • Background FX & Quick Exit",
+            "Keep Playing Screen-Off or Stop Cleanly",
+            "Background Mode keeps your audio and effects running with notification controls. Customize Knob Design (Normal / Premium / Ultra Premium) & Size Sliders in Settings, or tap the red Power icon to turn off & exit."
+        )
+    )
+    val (title, subtitle, body) = steps[step]
+
+    AlertDialog(
+        onDismissRequest = onFinishOrSkip,
+        title = {
+            Column {
+                Text(title, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF2554C7))
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A))
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(body, fontSize = 13.sp, color = Color(0xFF334155), lineHeight = 19.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    steps.indices.forEach { idx ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (idx <= step) Color(0xFF2554C7) else Color(0xFFE2E8F0))
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (step < steps.lastIndex) step++ else onFinishOrSkip()
+            }) {
+                Text(
+                    if (step < steps.lastIndex) "Next →" else "Get Started",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF2554C7)
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                if (step > 0) {
+                    TextButton(onClick = { step-- }) {
+                        Text("Back", fontWeight = FontWeight.Bold)
+                    }
+                }
+                TextButton(onClick = onFinishOrSkip) {
+                    Text("Skip", fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
+                }
+            }
+        }
+    )
 }
 
 @Composable
